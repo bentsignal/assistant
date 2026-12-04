@@ -275,12 +275,11 @@ A local process the app spawns (hidden), listening on `127.0.0.1`:
   and the voice service's lexicon (`assistant/voice/assistant_voice/lexicon.py`, plus
   `~/.assistant/voice/lexicon.json`) says tech terms, names, and acronyms the way
   Shawn does (T3, GitHub, JSON, npm, CLI, ...).
-- **No dead air.** When a turn's first action is a slow tool, or nothing is
-  spoken `turn.acknowledgeMs` (1.2 s) after Shawn stopped, Core says a short
-  line for her in the persona's voice and manner ("One sec.", "One moment,
-  sir."; `assistant/core/src/ack.ts`). Never on a quick answer or a turn that
-  ends silently ("thanks"); her own opening "checking" is then dropped and the
-  next tool result tells her. Barge-in cuts it like any line.
+- **Acknowledgements are hers.** Her system prompt decides when she says a
+  short "one sec" before slow work. Core's own acknowledgements
+  (`turn.acknowledgeMs`, `turn.silenceAckMs`; `assistant/core/src/ack.ts`)
+  are off by default; turned on, they never fire on a quick answer or a turn
+  that ends silently, and barge-in cuts them like any line.
 - **His talking never breaks running work.** Barge-in (or new words while
   she thinks) stops her speech at once and nothing else while any tool runs:
   Core tracks every tool call in the brain's stream (`tool_use` to its
