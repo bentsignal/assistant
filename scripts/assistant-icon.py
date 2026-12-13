@@ -89,8 +89,23 @@ def tile(size):
     return Image.fromarray(out, "RGBA")
 
 
+def ios_mark_alpha(size, scale, ss=3):
+    """The iPhone icon's mark: three nested outlines of one stroke weight with
+    equal gaps between their edges, and its outer outline's box centred a
+    little low, so the downward triangle's heavy top doesn't make it sit high."""
+    levels, width, round_, drop = (1.0, 0.66, 0.32), 0.105, 0.055, 0.09
+    n = size * ss
+    c = ((np.arange(n) + 0.5) / n * 2 - 1) / scale
+    x, y = np.meshgrid(c, c)
+    px = 2 / n / scale
+    cy = -1 / 4 + drop
+    ring = lambda d: np.clip(0.5 - (np.abs(d) - width / 2) / px, 0, 1)
+    layers = [ring(sd_polygon(x, y, triangle(l - 2 * round_, cy)) - round_) for l in levels]
+    return np.maximum.reduce(layers).reshape(size, ss, size, ss).mean(axis=(1, 3))
+
+
 IOS = ROOT / "assistant" / "ios" / "Approver" / "Assets.xcassets" / "AppIcon.appiconset"
-IOS_SCALE = 0.6  # the mark's share of the full-bleed square iOS masks
+IOS_SCALE = 0.62  # the mark's share of the full-bleed square iOS masks
 
 
 def ios_icons(size=1024):
@@ -99,7 +114,7 @@ def ios_icons(size=1024):
     app's Theme, #17191D at the top to #0A0B0D). Dark: the mark alone on
     clear, for iOS to put on its own dark. Tinted: a white mark on black, a
     grayscale iOS colors by lightness."""
-    mark = mark_alpha(size, scale=IOS_SCALE, ss=3)
+    mark = ios_mark_alpha(size, scale=IOS_SCALE)
     rows = np.linspace(0, 1, size)[:, None, None]
     top, bottom = np.array([0x17, 0x19, 0x1D]), np.array([0x0A, 0x0B, 0x0D])
     bg = top * (1 - rows) + bottom * rows
