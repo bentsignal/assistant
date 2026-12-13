@@ -25,8 +25,9 @@ async function readBody(req: IncomingMessage, limit = 1_000_000): Promise<any> {
 
 /**
  * Core's loopback HTTP server. It serves no pages. The brain's MCP server
- * calls tools through POST /api/tool; the rest are debug and test hooks
- * (/api/state, /api/utterance, /api/barge, /api/say, /api/chime, /api/notify, /api/t3-tool,
+ * calls tools through POST /api/tool, and the gates in front of her own
+ * MCP servers ask POST /api/gate (and /api/gate/spec); the rest are debug and test hooks
+ * (/api/state, /api/utterance, /api/approval, /api/barge, /api/say, /api/chime, /api/notify, /api/t3-tool,
  * /api/brain).
  *
  * Every POST must be JSON (which a cross-site page can't send without a CORS
@@ -78,14 +79,39 @@ function listen(assistant: Assistant, wantPort: number): Promise<{ close: () => 
             return json(res, 200, { ok: false, error: (err as Error).message })
           }
         }
+        case "/api/gate": {
+          // Her MCP servers' tool calls, from their gate (src/mcp/gate.ts): may this one run?
+          if (req.headers["x-assistant-token"] !== assistant.token) return json(res, 401, { ok: false, error: "bad token" })
+          const refusal = await assistant.gateMcpCall(String(body.server ?? ""), String(body.tool ?? ""), body.args ?? {})
+          return json(res, 200, refusal ? { ok: false, error: refusal } : { ok: true })
+        }
+        case "/api/gate/spec": {
+          // The real server behind a gate, secrets resolved: only the gate gets it, never the brain's config.
+          if (req.headers["x-assistant-token"] !== assistant.token) return json(res, 401, { ok: false, error: "bad token" })
+          const spec = assistant.gatedSpec(String(body.server ?? ""))
+          return spec ? json(res, 200, { ok: true, spec }) : json(res, 404, { ok: false, error: `no server ${body.server}` })
+        }
+        case "/api/approval": {
+          // The test approver's answer (security.approval.approver "test"): {decision: "approved"|"denied", id?}.
+          const decision = body.decision === "approved" || body.decision === "denied" ? body.decision : null
+          if (!decision) return json(res, 400, { error: "decision is approved or denied" })
+          const n = assistant.security.approvals.test.decide(typeof body.id === "string" ? body.id : undefined, decision)
+          return json(res, 200, { answered: n })
+        }
         case "/api/utterance": {
           if (typeof body.text !== "string") return json(res, 400, { error: "text required" })
+          const v = body.voice
+          const voice =
+            v && Array.isArray(v.embedding) && typeof v.model === "string"
+              ? { embedding: v.embedding.map(Number), model: v.model, speechMs: Number(body.speech_ms) || 3000 }
+              : undefined
           const r = await assistant.utterance({
             text: body.text,
             direct: !!body.direct,
             start: typeof body.start === "number" ? body.start : undefined,
             end: typeof body.end === "number" ? body.end : undefined,
             source: "api",
+            ...(voice ? { voice } : {}),
           })
           // {wait:true}: answer once the turn ends (tests and brain checks).
           if (body.wait && r.turnId) return json(res, 200, { gate: r, turn: await assistant.waitTurn(r.turnId) })

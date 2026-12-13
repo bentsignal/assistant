@@ -38,6 +38,9 @@ if (-not $NoModels) {
     Write-Host "Downloading Qwen3-TTS 1.7B Base (about 4.5 GB, once)..."
     & $py -c "from huggingface_hub import snapshot_download as s; s('Qwen/Qwen3-TTS-12Hz-1.7B-Base')"
     if ($LASTEXITCODE -ne 0) { throw "Qwen download failed" }
+    # Voice ID's speaker model (assistant_voice/speaker.py), 26 MB.
+    & $py -c "from huggingface_hub import hf_hub_download as d; d('Wespeaker/wespeaker-voxceleb-resnet34-LM', 'voxceleb_resnet34_LM.onnx')"
+    if ($LASTEXITCODE -ne 0) { throw "speaker model download failed" }
 }
 
 $hidden = Join-Path $Venv "Scripts\pythonw.exe"

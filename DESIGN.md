@@ -157,7 +157,7 @@ app → core:
 {"type":"ready","mic":"…","engine":"parakeet_unified_en","volume":0.7}
 {"type":"speech_start","t":0}
 {"type":"partial","text":"vera can you","t":0}
-{"type":"final","text":"Vera, can you check on the hex thread?","start":0,"end":0,"during_playback":false}
+{"type":"final","text":"Vera, can you check on the hex thread?","start":0,"end":0,"during_playback":false,"voice":{"embedding":[…],"model":"…"}}
 {"type":"speech_cancel","t":0,"reason":"…"}
 {"type":"barge_in","speak_id":"s12"}
 {"type":"playback","speak_id":"s12","state":"started|finished|interrupted|failed"}
@@ -191,6 +191,12 @@ replies piled up behind it):
   Speak ids are scoped to the Core that sent them, so a restarted Core never
   hears the old one's ends.
 - Every `speech_start` gets its `final` or `speech_cancel`.
+- **Voice ID.** A `final` carries the speaker embedding of its audio
+  (`voice`, from the voice service's `/v1/speaker/embed`), or `voice_error`
+  saying why not; the App waits at most 1.5 s for it, and nothing else for
+  Core overtakes the final. Core checks it's Shawn's voice on every turn
+  and gates every tool call; see [Voice ID and sensitive
+  actions](docs/assistant-security.md).
 - **He always has the floor.** While he talks (or his words are still being
   transcribed) nothing of hers starts: no line, acknowledgement or chime,
   whatever turn it belongs to. The App enforces it where audio starts (the
@@ -263,6 +269,10 @@ A local process the app spawns (hidden), listening on `127.0.0.1`:
   `/v1/speech` for the same voice, preset and text plays at once; any short line
   rendered in full is kept too (`phrases.py`). Core warms the personas'
   acknowledgements this way.
+- `POST /v1/speaker/embed` (raw f32 mono PCM, `X-Sample-Rate`, 16 kHz) returns
+  `{"embedding":[…],"model","ms"}`: Voice ID's speaker embedding (WeSpeaker
+  ResNet34 on the CPU, `speaker.py`); 503 while its model loads, 422 for audio
+  too short to judge. `/v1/health` reports it as `speaker`.
 - Closing the speech connection cancels synthesis. Unknown voice or preset: 400.
 - Implemented in `assistant/voice` (see its README). Setup: `assistant\voice\scripts\setup.ps1`.
   Spawn: `~\.assistant\voice\venv\Scripts\pythonw.exe -m assistant_voice serve --port 7314
@@ -324,6 +334,17 @@ A local process the app spawns (hidden), listening on `127.0.0.1`:
 - **Never touches system settings** such as master volume unless explicitly
   asked to change that system setting.
 
+## Who may use her
+
+She has his mail and his machines, so Core checks every turn's voice
+against his voiceprint ("learn my voice" enrolls him) and checks every tool
+call, hers and her MCP servers' alike: open tools for anyone, the rest for
+his voice, and sensitive ones (mail, accounts, other machines, computer
+use; configurable) also need a fresh approval once a phone approver is set
+up. Someone else gets one short line and nothing reaches the brain (by
+default). Enforced in Core, never in the prompt:
+[`docs/assistant-security.md`](docs/assistant-security.md).
+
 ## Routing (goes in the system prompt)
 
 - Coding work in a project: start or continue a **T3 Code** thread (Shawn
@@ -376,7 +397,8 @@ it), so they survive app updates and prompt edits; a change restarts the
 brain before the next turn. Tools: `skill_list`, `skill_read`,
 `skill_save`, `skill_remove` (moves it to `skills/.removed`),
 `skill_setup` (a background Claude Code job installs, checks, and writes the
-skill file itself), and `run_command`. Core seeds `shawns-preferences` once
+skill file itself), and `run_command`. A skill marked `sensitive: true`
+(mail, accounts) needs his approval to run (Voice ID). Core seeds `shawns-preferences` once
 (where projects, coding, computer use and searches go); a removed seed stays
 removed.
 
@@ -386,9 +408,11 @@ Her own MCP servers are `~/.assistant/mcp.json`, Claude Code's `mcpServers`
 shape (stdio `command`/`args`/`env`, or `http`/`sse` `url`/`headers`, plus
 `disabled` and `description`), merged after the Assistant server into the
 brain's MCP config: Claude's `--mcp-config` (each one allowed by
-`--allowedTools mcp__<name>`) and Codex's `-c mcp_servers.<name>=…` (no SSE
-there). Secrets are references, `${VAR}` or `${file:path}`, resolved only
-into the brain's owner-only config file, never shown or logged. A change
+`--allowedTools mcp__<name>`) and Codex's `-c mcp_servers.<name>=…`. Secrets are references, `${VAR}` or `${file:path}`, never shown or logged.
+The brain never connects to them directly: each reaches it as Core's gate
+(`src/mcp/gate.ts`, stdio), which gets the real server, secrets resolved,
+from Core, relays it, and asks Core about every tool call (Voice ID,
+approvals). So Codex gets SSE servers too. A change
 (hers, a job's, or by hand) restarts the brain before the next turn, keeping
 the conversation. A server that's malformed, whose command isn't found, or
 whose secret doesn't resolve is left out, and one the harness reports failed
@@ -421,7 +445,7 @@ no answer is never reported as a failure.
 
 ## User state (`~/.assistant/`, never in the repo)
 
-`config.json`, `mcp.json`, `skills/`, `t3-mcp-token.json`, `system-prompt.md` (+ `prompt-history/`; Settings › General ›
+`config.json`, `mcp.json`, `skills/`, `t3-mcp-token.json`, `voiceprint.json` (his voice, owner-only), `system-prompt.md` (+ `prompt-history/`; Settings › General ›
 Personality edits it in place, with Save and Revert to default, and Core picks
 up the change from the next turn), `logs/`, `jobs/`,
 `models/`, `ears/`.

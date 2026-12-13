@@ -31,6 +31,8 @@ export interface Skill {
   commands: string[]
   /** Command lines that wait on Shawn (a browser login): run detached at once. "*" is every command. */
   interactive?: string[]
+  /** Its commands touch Shawn's personal data (mail, accounts): run_command needs his approval (src/security/policy.ts). */
+  sensitive?: boolean
   body: string
   file: string
 }
@@ -87,6 +89,7 @@ export function parseSkill(text: string, file: string): Skill {
       .map((c) => c.trim().replace(/^["']|["']$/g, ""))
       .filter(Boolean),
     ...(parseInteractive(meta.interactive) ? { interactive: parseInteractive(meta.interactive) } : {}),
+    ...(/^(true|yes)$/i.test(meta.sensitive ?? "") ? { sensitive: true } : {}),
     body,
     file,
   }
@@ -116,7 +119,8 @@ export function isInteractive(skill: Pick<Skill, "interactive">, argv: string[])
 export function formatSkill(s: Omit<Skill, "file">): string {
   const oneLine = (t: string) => t.replace(/\s+/g, " ").trim()
   const interactive = s.interactive?.length ? `interactive: ${s.interactive.includes("*") ? "true" : s.interactive.join(", ")}\n` : ""
-  return `---\nname: ${s.name}\ndescription: ${oneLine(s.description)}\ncommands: ${s.commands.join(", ")}\n${interactive}---\n${s.body.trim()}\n`
+  const sensitive = s.sensitive ? "sensitive: true\n" : ""
+  return `---\nname: ${s.name}\ndescription: ${oneLine(s.description)}\ncommands: ${s.commands.join(", ")}\n${interactive}${sensitive}---\n${s.body.trim()}\n`
 }
 
 /** The prompt section: every skill in full, until the budget runs out; after that, one line each. */
@@ -206,7 +210,7 @@ export class SkillStore {
   }
 
   /** Creates or replaces a skill. Fields left out keep an existing skill's values. */
-  save(input: { name: string; description?: string; body?: string; commands?: string[]; interactive?: string[] }): { skill: Skill; created: boolean } {
+  save(input: { name: string; description?: string; body?: string; commands?: string[]; interactive?: string[]; sensitive?: boolean }): { skill: Skill; created: boolean } {
     const slug = skillSlug(input.name)
     const file = join(this.dir, `${slug}.md`)
     const old = existsSync(file) ? parseSkill(readFileSync(file, "utf8"), file) : undefined
@@ -217,7 +221,8 @@ export class SkillStore {
     const commands = (input.commands ?? old?.commands ?? []).map((c) => c.trim()).filter(Boolean)
     for (const c of commands) if (!/^[\w.\-\\/: ]+$/.test(c)) throw new Error(`"${c}" isn't a program name`)
     const interactive = (input.interactive ?? old?.interactive ?? []).map((c) => c.trim()).filter(Boolean)
-    const skill = { name: slug, description, body, commands, ...(interactive.length ? { interactive } : {}) }
+    const sensitive = input.sensitive ?? old?.sensitive ?? false
+    const skill = { name: slug, description, body, commands, ...(interactive.length ? { interactive } : {}), ...(sensitive ? { sensitive: true } : {}) }
     writeFileSync(file, formatSkill(skill))
     this.check()
     return { skill: { ...skill, file }, created: !old }

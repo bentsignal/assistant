@@ -10,6 +10,10 @@ POST /v1/speech  {"text": "...", "voice"?: "...", "preset"?: "..."}
 POST /v1/speech/warm {"items": [{"text": "...", "voice"?: "..."}]}
                  -> {"queued": n}: renders those short lines in the background
                  so they play at once (Core's acknowledgements).
+POST /v1/speaker/embed  raw little-endian f32 mono PCM (X-Sample-Rate, default 16000)
+                 -> {"embedding": [...], "model": "...", "ms": n}: a speaker
+                 embedding for Voice ID (speaker.py); 503 while the model loads,
+                 422 for audio too short to judge.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ import numpy as np
 from .synth import Synth
 from .engines import SAMPLE_RATE
 from .phrases import PhraseCache
+from .speaker import MODEL_ID, Speaker
 
 log = logging.getLogger("assistant.voice")
 
@@ -35,6 +40,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "assistant-voice/2"
     synth: Synth  # set on the class by serve()
     phrases = PhraseCache()
+    speaker = Speaker()
 
     def log_message(self, fmt, *args):
         log.debug("%s %s", self.address_string(), fmt % args)
@@ -52,13 +58,38 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/health":
             self._json(200, {"ready": s.ready, "voice": s.default_voice, "preset": s.default_preset,
                              "sample_rate": SAMPLE_RATE, "engines": s.engines.loaded(),
-                             "error": s.error})
+                             "error": s.error,
+                             "speaker": {"ready": self.speaker.ready, "model": MODEL_ID, "error": self.speaker.error}})
         elif self.path == "/v1/voices":
             self._json(200, s.describe())
         else:
             self._json(404, {"error": "not found"})
 
+    def _embed(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 30 * 48000 * 4:
+            self.rfile.read(n)
+            return self._json(413, {"error": "too long"})
+        body = self.rfile.read(n)
+        try:
+            rate = int(self.headers.get("X-Sample-Rate") or 16000)
+            pcm = np.frombuffer(body[: len(body) // 4 * 4], dtype="<f4")
+            if not self.speaker.ready and self.speaker.error is None:
+                return self._json(503, {"error": "speaker model is still loading"})
+            t0 = time.perf_counter()
+            emb = self.speaker.embed(pcm, rate)
+            ms = 1000 * (time.perf_counter() - t0)
+            log.debug("speaker embedding for %.1fs in %.0f ms", len(pcm) / rate, ms)
+            return self._json(200, {"embedding": emb, "model": MODEL_ID, "ms": round(ms)})
+        except ValueError as e:
+            return self._json(422, {"error": str(e)})
+        except Exception as e:
+            log.exception("speaker embedding failed")
+            return self._json(503, {"error": f"{type(e).__name__}: {e}"})
+
     def do_POST(self):
+        if self.path == "/v1/speaker/embed":
+            return self._embed()
         if self.path == "/v1/voices/reload":
             n = int(self.headers.get("Content-Length") or 0)
             self.rfile.read(n)
@@ -137,6 +168,7 @@ def serve(synth: Synth, host: str = "127.0.0.1", port: int = 7314):
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     threading.Thread(target=synth.warm, name="warm", daemon=True).start()
+    threading.Thread(target=Handler.speaker.load, name="speaker", daemon=True).start()
     log.info("listening on http://%s:%d", host, port)
     try:
         httpd.serve_forever(poll_interval=0.25)

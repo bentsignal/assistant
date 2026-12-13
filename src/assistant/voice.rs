@@ -110,6 +110,54 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
+/// Voice ID: the speaker embedding of one utterance (16 kHz mono), from the
+/// service's `POST /v1/speaker/embed` (assistant_voice/speaker.py).
+pub(crate) fn speaker_embedding(
+    url: &str,
+    clip: &[f32],
+    timeout: Duration,
+) -> Result<super::protocol::SpeakerSample, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .proxy(None)
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let body: Vec<u8> = clip.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    let mut response = agent
+        .post(&format!("{url}/v1/speaker/embed"))
+        .header("Content-Type", "application/octet-stream")
+        .header("X-Sample-Rate", "16000")
+        .send(&body[..])
+        .map_err(|error| format!("the voice service: {error}"))?;
+    let status = response.status().as_u16();
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| error.to_string())?;
+    let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    if status != 200 {
+        let error = value.get("error").and_then(Value::as_str).unwrap_or("failed");
+        return Err(format!("{status}: {error}"));
+    }
+    let embedding: Vec<f32> = value
+        .get("embedding")
+        .and_then(Value::as_array)
+        .ok_or("no embedding")?
+        .iter()
+        .filter_map(|x| x.as_f64().map(|x| x as f32))
+        .collect();
+    let model = value
+        .get("model")
+        .and_then(Value::as_str)
+        .ok_or("no model")?
+        .to_owned();
+    if embedding.is_empty() {
+        return Err("an empty embedding".into());
+    }
+    Ok(super::protocol::SpeakerSample { embedding, model })
+}
+
 fn get(agent: &ureq::Agent, url: &str) -> Option<Value> {
     let mut response = agent.get(url).call().ok()?;
     let text = response.body_mut().read_to_string().ok()?;

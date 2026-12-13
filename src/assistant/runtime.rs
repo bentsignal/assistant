@@ -36,7 +36,7 @@ use serde_json::json;
 use super::audio::{self as engine, AssistantAudio, AudioEvent, PlaybackState};
 use super::child::{Supervisor, Tick};
 use super::config::Config;
-use super::protocol::{self, AppEvent, ChimeKind, CoreCommand, HudState};
+use super::protocol::{self, AppEvent, ChimeKind, CoreCommand, HudState, SpeakerSample};
 use super::trace;
 use super::tray::{Tray, TrayEvent, TrayState};
 use crate::app_settings::IndicatorPosition;
@@ -82,11 +82,16 @@ const ERROR_HOLD: Duration = Duration::from_millis(1700);
 /// How long a line may wait for the voice service to be ready (it loads for
 /// about 10 s after launch) before it fails.
 const HOLD_FOR: Duration = Duration::from_secs(20);
+/// How long a final waits for its speaker embedding (Voice ID) before it
+/// goes to Core without one; everything for Core waits behind it, in order.
+const VOICEPRINT_WAIT: Duration = Duration::from_millis(1500);
 /// How soon a stopped audio engine comes back: 1, 2, 5, 10, then 30 s.
 const ENGINE_BACKOFF: [u64; 5] = [1, 2, 5, 10, 30];
 
 pub(crate) enum Msg {
     CoreLine(String),
+    /// The speaker embedding for the final held under that number.
+    Voiceprint(u64, Result<SpeakerSample, String>),
     /// An event from the audio engine of that generation.
     Audio(u64, AudioEvent),
     /// The audio engine of that generation stopped sending (it ended).
@@ -241,6 +246,33 @@ fn warm_hud() {
     );
 }
 
+/// A final with its speaker embedding, or why it has none.
+fn with_voice(event: AppEvent, result: Result<SpeakerSample, String>) -> AppEvent {
+    match event {
+        AppEvent::Final {
+            text,
+            start,
+            end,
+            during_playback,
+            ..
+        } => {
+            let (voice, voice_error) = match result {
+                Ok(sample) => (Some(sample), None),
+                Err(error) => (None, Some(error)),
+            };
+            AppEvent::Final {
+                text,
+                start,
+                end,
+                during_playback,
+                voice,
+                voice_error,
+            }
+        }
+        other => other,
+    }
+}
+
 fn look_name(look: Option<AssistantLook>) -> &'static str {
     match look {
         None | Some(AssistantLook::Idle) => "hidden",
@@ -251,7 +283,19 @@ fn look_name(look: Option<AssistantLook>) -> &'static str {
     }
 }
 
+/// A final waiting for its speaker embedding, and what came for Core
+/// meanwhile (sent after it, in order).
+struct VoiceHold {
+    seq: u64,
+    final_event: AppEvent,
+    queued: Vec<AppEvent>,
+    until: Instant,
+}
+
 struct Controller {
+    /// Voice ID: the final being embedded (Core gets nothing before it).
+    voice_hold: Option<VoiceHold>,
+    voice_seq: u64,
     config: Config,
     messages: Sender<Msg>,
     window: rune::AppHandle<AssistantUi>,
@@ -409,6 +453,8 @@ impl Controller {
             _ => false,
         };
         let mut controller = Self {
+            voice_hold: None,
+            voice_seq: 0,
             config,
             messages,
             window,
@@ -590,6 +636,70 @@ impl Controller {
     }
 
     fn tell_core(&mut self, event: AppEvent) {
+        if let Some(hold) = &mut self.voice_hold {
+            hold.queued.push(event);
+            return;
+        }
+        self.send_to_core(event);
+    }
+
+    /// A final goes to Core once the voice service has embedded its audio
+    /// (Voice ID: Core checks it's his voice), or without one after
+    /// `VOICEPRINT_WAIT`; nothing else for Core overtakes it.
+    fn tell_final(&mut self, final_event: AppEvent, clip: super::audio::Clip) {
+        let Some(clip) = clip.0.filter(|_| self.voice.ready) else {
+            let why = if self.voice.ready { "no audio kept" } else { "the voice service isn't ready" };
+            return self.tell_core(with_voice(final_event, Err(why.into())));
+        };
+        if self.voice_hold.is_some() {
+            // One at a time (finals are seconds apart); this one waits its turn without an embedding.
+            return self.tell_core(with_voice(final_event, Err("busy".into())));
+        }
+        self.voice_seq += 1;
+        let seq = self.voice_seq;
+        self.voice_hold = Some(VoiceHold {
+            seq,
+            final_event,
+            queued: Vec::new(),
+            until: Instant::now() + VOICEPRINT_WAIT,
+        });
+        let url = self.config.voice_url();
+        let messages = self.messages.clone();
+        let spawned = std::thread::Builder::new()
+            .name("assistant-voiceprint".into())
+            .spawn(move || {
+                let result = super::voice::speaker_embedding(&url, &clip, VOICEPRINT_WAIT);
+                let _ = messages.send(Msg::Voiceprint(seq, result));
+            });
+        if spawned.is_err() {
+            self.voiceprint_done(seq, Err("couldn't start a thread".into()));
+        }
+    }
+
+    fn voiceprint_done(&mut self, seq: u64, result: Result<SpeakerSample, String>) {
+        if self.voice_hold.as_ref().is_none_or(|hold| hold.seq != seq) {
+            return;
+        }
+        let hold = self.voice_hold.take().expect("checked above");
+        if let Err(error) = &result {
+            tracing::warn!(%error, "no speaker embedding for this utterance");
+        }
+        self.send_to_core(with_voice(hold.final_event, result));
+        for event in hold.queued {
+            self.tell_core(event);
+        }
+    }
+
+    fn voiceprint_overdue(&mut self) {
+        if let Some(hold) = &self.voice_hold
+            && Instant::now() >= hold.until
+        {
+            let seq = hold.seq;
+            self.voiceprint_done(seq, Err("timed out".into()));
+        }
+    }
+
+    fn send_to_core(&mut self, event: AppEvent) {
         let line = event.line();
         trace::record("to_core", json!({"line": line}));
         if !self.core.send_line(&line) {
@@ -692,6 +802,7 @@ impl Controller {
             Msg::StopHotkey => self.stop_talking(),
             Msg::OpenSettings => self.open_settings(),
             Msg::Voice(status) => self.voice_status(status),
+            Msg::Voiceprint(seq, result) => self.voiceprint_done(seq, result),
             Msg::Update => {
                 self.voice_update_changed();
                 self.publish(true);
@@ -962,16 +1073,22 @@ impl Controller {
                 start,
                 end,
                 during_playback,
+                clip,
             } => {
                 self.utterance_open = false;
                 self.heard_at = Instant::now();
                 self.heard = Some((text.clone(), Instant::now()));
-                self.tell_core(AppEvent::Final {
-                    text,
-                    start,
-                    end,
-                    during_playback,
-                });
+                self.tell_final(
+                    AppEvent::Final {
+                        text,
+                        start,
+                        end,
+                        during_playback,
+                        voice: None,
+                        voice_error: None,
+                    },
+                    clip,
+                );
             }
             AudioEvent::SpeechCancel { t, reason } => {
                 self.utterance_open = false;
@@ -1074,6 +1191,7 @@ impl Controller {
         self.tell_rollback();
         self.release_held_hand_over();
         self.release_held();
+        self.voiceprint_overdue();
         if self.audio.is_none() && self.audio_restart_at.is_some_and(|at| Instant::now() >= at) {
             tracing::info!("starting the audio engine again");
             self.start_audio();

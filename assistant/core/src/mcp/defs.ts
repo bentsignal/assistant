@@ -337,6 +337,7 @@ export const TOOLS: ToolDef[] = [
           items: { type: "string" },
           description: "Command lines that wait on Shawn (a browser login, a device button), like ['freemail auth login']; ['*'] for all. run_command runs them in the background at once and reports when they end.",
         },
+        sensitive: bool("true when its commands touch Shawn's personal data (mail, messages, accounts, money): running them then needs his approval. Mark mail and account tools sensitive."),
       },
       required: ["name"],
     },
@@ -449,6 +450,15 @@ export const TOOLS: ToolDef[] = [
         voice: str("A voice name or id, 'next', 'previous', or 'default' (clear the override). Leave out to list."),
         persona: str("Give this persona the voice (its own, not an override)."),
       },
+    },
+  },
+  {
+    name: "voice_id",
+    description:
+      "Voice ID: Core checks that it's Shawn's voice on every turn once you know it, and sensitive actions (his mail, his accounts, other machines, computer use) can also need his approval on his phone. Core enforces all of it; you can't change it except through these actions. status: what's set up. learn: when he asks you to learn his voice ('learn my voice', 'set up voice ID'); his next 20 seconds or so of speech teach it (no wake word needed), and Core says when it's done. After calling it, say one short line like 'Go ahead, talk to me for about twenty seconds; read something out if you like.' and stop. forget: only when he asks you to forget his voice (nobody's voice is checked after).",
+    inputSchema: {
+      type: "object",
+      properties: { action: { type: "string", enum: ["status", "learn", "forget"], description: "Default status." } },
     },
   },
   {

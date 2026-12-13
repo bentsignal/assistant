@@ -18,7 +18,7 @@ export type AppEvent =
   | { type: "ready"; mic?: string; engine?: string; volume?: number }
   | { type: "speech_start"; t?: number }
   | { type: "partial"; text: string; t?: number }
-  | { type: "final"; text: string; start?: number; end?: number; during_playback?: boolean }
+  | { type: "final"; text: string; start?: number; end?: number; during_playback?: boolean; voice?: { embedding: number[]; model: string }; voice_error?: string }
   | { type: "speech_cancel"; reason?: string; t?: number }
   | { type: "barge_in"; speak_id?: string }
   | { type: "playback"; speak_id: string; state: PlaybackState }

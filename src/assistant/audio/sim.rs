@@ -716,6 +716,7 @@ fn report(
                     start,
                     end,
                     during_playback,
+                    ..
                 } if unix_to_ns(*start) < truth.end_ns + 300e6
                     && unix_to_ns(*end) > truth.onset_ns - 300e6 =>
                 {

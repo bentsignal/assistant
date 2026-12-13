@@ -490,6 +490,7 @@ ${JSON.stringify(envs, null, 1)}`, 4000)
       description: typeof args.description === "string" ? args.description : undefined,
       body: typeof args.body === "string" ? args.body : undefined,
       commands,
+      sensitive: typeof args.sensitive === "boolean" ? args.sensitive : undefined,
       interactive: Array.isArray(args.interactive)
         ? args.interactive.map(String)
         : typeof args.interactive === "string"
@@ -554,6 +555,21 @@ ${JSON.stringify(envs, null, 1)}`, 4000)
     return (interactive
       ? `Started "${line}" (${run.id}); it waits on Shawn (a login in his browser, say) and runs in the background for up to ${Math.round(timeoutMs / 60000)} min. Tell him in a few words what to do now if its output says (or just that it's waiting on him). When it ends he gets a chime and you get its output with his next message.`
       : `"${line}" (${run.id}) is still running after ${Math.round(waitMs / 1000)} s; it goes on in the background. When it ends Shawn gets a chime and you get its output with his next message. Say so in a few words.`) + sofar
+  },
+
+  voice_id(assistant, args) {
+    const action = String(args?.action ?? "status").toLowerCase()
+    const sec = assistant.security
+    if (action === "learn") {
+      assistant.learnVoice()
+      return "Listening for his voice now: his next utterances (about 20 seconds of speech, within 3 minutes; no wake word needed) teach it, and Core says when it's done. Say one short line now, like 'Go ahead, talk to me for about twenty seconds; read something out if you like.', and stop."
+    }
+    if (action === "forget") {
+      const had = sec.forget()
+      sec.approvals.revoke("voiceprint forgotten")
+      return had ? "Forgot his voice: nobody's voice is checked until he has you learn it again. Confirm in a few words." : "There was no voiceprint to forget."
+    }
+    return sec.status()
   },
 
   read_system_prompt(assistant) {
@@ -675,6 +691,10 @@ export async function runTool(assistant: Assistant, name: string, args: unknown)
   const call = assistant.toolStarted(name)
   let result: string
   try {
+    // Core decides whether it may run (src/security): his voice, and his approval for sensitive actions.
+    // A pending approval waits here, as a running tool: his talking doesn't cancel it.
+    const refusal = await assistant.security.check({ kind: "core", name, args: (args ?? {}) as Record<string, any> }, assistant.toolTrust)
+    if (refusal) throw new Error(refusal)
     result = await h(assistant, args ?? {})
   } catch (err) {
     assistant.toolEnded(call, `failed: ${(err as Error).message}`)

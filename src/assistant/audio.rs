@@ -100,6 +100,16 @@ impl Default for AudioConfig {
     }
 }
 
+/// An utterance's audio, shared without copying; its `Debug` is its length.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Clip(pub(crate) Option<Arc<[f32]>>);
+
+impl std::fmt::Debug for Clip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Clip({} samples)", self.0.as_ref().map_or(0, |clip| clip.len()))
+    }
+}
+
 /// What the engine reports, in order. Serializes as the App ⇄ Core lines
 /// (`DESIGN.md`), so the App can forward most of them as they are.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -128,6 +138,9 @@ pub(crate) enum AudioEvent {
         end: u64,
         /// The user said it over Vera: the turn that barged in.
         during_playback: bool,
+        /// Its audio (16 kHz, echo-cancelled), for Voice ID; not sent to Core.
+        #[serde(skip)]
+        clip: Clip,
     },
     SpeechCancel {
         t: u64,

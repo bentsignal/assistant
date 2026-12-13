@@ -114,6 +114,13 @@ pub(crate) enum ChimeKind {
     Other,
 }
 
+/// A speaker embedding, from the voice service's `/v1/speaker/embed`.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub(crate) struct SpeakerSample {
+    pub(crate) embedding: Vec<f32>,
+    pub(crate) model: String,
+}
+
 /// What the app tells Core.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -136,6 +143,12 @@ pub(crate) enum AppEvent {
         start: u64,
         end: u64,
         during_playback: bool,
+        /// Voice ID: the speaker embedding the voice service made of it
+        /// (Core scores it against his voiceprint), or why there's none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        voice: Option<SpeakerSample>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        voice_error: Option<String>,
     },
     SpeechCancel {
         t: u64,
@@ -314,10 +327,27 @@ mod tests {
                 text: "hi".into(),
                 start: 1,
                 end: 2,
-                during_playback: false
+                during_playback: false,
+                voice: None,
+                voice_error: None,
             }
             .line(),
             r#"{"type":"final","text":"hi","start":1,"end":2,"during_playback":false}"#
+        );
+        assert_eq!(
+            AppEvent::Final {
+                text: "hi".into(),
+                start: 1,
+                end: 2,
+                during_playback: false,
+                voice: Some(SpeakerSample {
+                    embedding: vec![0.5, -0.25],
+                    model: "m".into()
+                }),
+                voice_error: None,
+            }
+            .line(),
+            r#"{"type":"final","text":"hi","start":1,"end":2,"during_playback":false,"voice":{"embedding":[0.5,-0.25],"model":"m"}}"#
         );
         assert_eq!(
             AppEvent::ui("stop_talking").line(),

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { DEFAULT_SECURITY, type SecuritySettings } from "./security/index.ts"
 
 declare const __ASSISTANT_BUNDLED__: boolean | undefined
 
@@ -51,6 +52,10 @@ export const paths = {
   },
   get brainDir() {
     return join(assistantHome(), "brain")
+  },
+  /** Shawn's voiceprint (src/security/voiceprint.ts): owner-only, never in the repo. */
+  get voiceprint() {
+    return join(assistantHome(), "voiceprint.json")
   },
   /** Core's small runtime state (Vera's last volume). */
   get state() {
@@ -172,6 +177,8 @@ export interface AssistantConfig {
    * `app.voice`, when Shawn asks for another voice).
    */
   app?: { voice?: string | null; voiceService?: { port?: number } }
+  /** Who may use her and how (docs/assistant-security.md). */
+  security: SecuritySettings
   voice: {
     /**
      * Vera's own output level until the App reports one: 0-1 on the App's
@@ -300,6 +307,7 @@ export const DEFAULT_CONFIG: AssistantConfig = {
       threadId: "mcp:launch:e567a1bd34d8a95f1c00a2ba8883e89cfbe5413356b07615454602cff62b76d9",
     },
   },
+  security: DEFAULT_SECURITY,
   voice: { defaultVolume: 0.7 },
 }
 

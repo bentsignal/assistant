@@ -15,7 +15,7 @@ use super::echo::EchoCanceller;
 use super::gate::{Collected, Gate, Heard};
 use super::mixer::{self, SpeakId};
 use super::resample::Resampler;
-use super::{AudioEvent, PlaybackState};
+use super::{AudioEvent, Clip, PlaybackState};
 use crate::assistant_ears::EarsSettings;
 use crate::assistant_ears::utterances::{Backend, Finished, Utterances};
 
@@ -662,6 +662,8 @@ impl<B: Backend> Core<B> {
                 Heard::SpeechStart { t } => AudioEvent::SpeechStart { t },
                 Heard::Partial { text, t } => AudioEvent::Partial { text, t },
                 Heard::Final { text, start, end } => {
+                    let clip = self.utterances.audio_between(start, end);
+                    let clip = Clip((!clip.is_empty()).then(|| clip.into()));
                     let during_playback = self
                         .barge_in_turn
                         .take_if(|at| {
@@ -673,6 +675,7 @@ impl<B: Backend> Core<B> {
                         start,
                         end,
                         during_playback,
+                        clip,
                     }
                 }
                 Heard::SpeechCancel { t, reason } => AudioEvent::SpeechCancel { t, reason },

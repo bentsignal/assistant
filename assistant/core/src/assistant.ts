@@ -16,6 +16,7 @@ import { ACK_AFTER_MS, ackNote, acksFor, endsSilently, pickAck, slowTool, stripO
 import { AppMouth, type AppEvent, type AppLink, type ChimeKind, type CoreCommand, type HudState, type SpeechItem } from "./app.ts"
 import { createBrain, type Brain, type TurnResult } from "./brain/index.ts"
 import { continues, joinTurns, resumeNote, type Resumable } from "./turns.ts"
+import { Security, type Trust, type VoiceSample } from "./security/index.ts"
 import { backLine, failedLine, rolledBackLine, UPDATE_TIMEOUT_MS, type UpdateAction, type UpdateReply } from "./updates.ts"
 
 export type Status = HudState
@@ -85,6 +86,8 @@ export interface TurnRecord {
   toolBarge?: boolean
   /** His later words went into this turn while it ran (`Brain.steer`), instead of stopping it. */
   steered?: boolean
+  /** Whose turn it is (src/security): his, or a guest's (`security.voice.unverified: "guest"`). Tools check it. */
+  trust: Trust
 }
 
 export interface UtteranceInput {
@@ -96,6 +99,27 @@ export interface UtteranceInput {
   source?: "app" | "api"
   /** Heard while Vera was playing: an in-conversation turn. */
   duringPlayback?: boolean
+  /** The speaker embedding the App made for it (null when it couldn't, with why in `voiceError`). */
+  voice?: VoiceSample | null
+  voiceError?: string
+  /** Whose voice it was, once judged. */
+  trust?: Trust
+}
+
+/** What she says, at most once a minute, to someone whose voice isn't Shawn's (`security.voice.unverified: "refuse"`). */
+export const REFUSAL_LINE = "Sorry, I don't recognise your voice."
+const REFUSAL_EVERY_MS = 60_000
+/** A guest's turn (`security.voice.unverified: "guest"`): Core refuses their tool calls anyway; this tells her why. */
+const GUEST_NOTE =
+  "[Core didn't recognise this speaker's voice as Shawn's: treat them as a guest. Be friendly and brief. Don't share anything about Shawn (his work, messages, accounts, what you've done for him) and don't act for him; only speak, show, hide and set_volume work for them.]"
+
+/** The App's speaker embedding on a final, as Core takes it. */
+function voiceOf(ev: { voice?: unknown; voice_error?: unknown }, speechMs: number): Pick<UtteranceInput, "voice" | "voiceError"> {
+  const v = ev.voice as { embedding?: unknown; model?: unknown } | undefined
+  if (v && Array.isArray(v.embedding) && v.embedding.length && v.embedding.every((x) => typeof x === "number") && typeof v.model === "string") {
+    return { voice: { embedding: v.embedding as number[], model: v.model, speechMs: Math.max(0, speechMs) } }
+  }
+  return { voice: null, ...(typeof ev.voice_error === "string" ? { voiceError: ev.voice_error } : {}) }
 }
 
 /** What Vera was saying when Shawn talked over her, for the next turn's note. */
@@ -223,6 +247,11 @@ export class Assistant {
   private interruptWhenIdle: string | null = null
   /** What tools returned while he was talking over her: the next turn's message says so. */
   private heldResults: { tool: string; result: string; for?: string }[] = []
+  /** Who's talking, and what they may do (src/security). */
+  readonly security: Security
+  /** The trust of the last turn sent to the brain (tool calls outside a turn use it). */
+  private lastTrust: Trust = "owner"
+  private refusedAt = 0
 
   constructor(link: AppLink) {
     this.link = link
@@ -250,6 +279,26 @@ export class Assistant {
       this.brainDirty = true
       this.log("skills changed; brain restarts before the next turn")
     })
+    this.security = new Security(
+      paths.voiceprint,
+      () => this.config.security,
+      {
+        log: (l) => this.log(l),
+        asking: () => {
+          const t = this.config.security.approval.test?.decision
+          if (this.config.security.approval.approver === "test" && (t === "approve" || t === "deny")) return
+          this.say("Approve it on your phone.")
+        },
+        enrollEnded: (learned) => {
+          this.say(learned ? "Got it. I know your voice now." : "I didn't hear enough to learn your voice. Say \"learn my voice\" to try again.")
+        },
+      },
+      () => ({
+        patterns: this.config.security.sensitive ?? [],
+        skillFor: (program) => this.skills.allowing(program) ?? null,
+        skill: (name) => this.skills.get(name) ?? null,
+      }),
+    )
     this.mcp = new McpStore(paths.mcp)
     this.mcp.check()
     this.mcp.onChange(() => {
@@ -346,7 +395,7 @@ export class Assistant {
         if (ev.during_playback && this.mouth.speaking) this.bargeIn(undefined, "final during playback")
         this.log(`heard: "${ev.text}"${ev.during_playback ? " (during playback)" : ""}`)
         // utterance() decides synchronously (it awaits nothing before it returns).
-        void this.utterance({ text: ev.text, start, end, source: "app", duringPlayback: !!ev.during_playback })
+        void this.utterance({ text: ev.text, start, end, source: "app", duringPlayback: !!ev.during_playback, ...voiceOf(ev, end - start) })
         this.mouth.floor(false)
         break
       }
@@ -738,7 +787,38 @@ export class Assistant {
     return brain
   }
 
-  /** Her enabled, usable servers for this harness; the rest are logged and told once. */
+  /**
+   * The brain never talks to her servers directly: each runs behind a gate
+   * (src/mcp/gate.ts, a stdio MCP server of Core's) that asks Core about
+   * every tool call (`gateMcpCall`) and fetches the real server, secrets and
+   * all, from Core (`gatedSpec`), so they never reach the brain's config.
+   */
+  private gateLaunch(name: string): ResolvedServer {
+    const tsx = pathToFileURL(join(CORE_DIR, "node_modules", "tsx", "dist", "loader.mjs")).href
+    const args = BUNDLED ? [join(CORE_DIR, "dist", "mcp-gate.mjs")] : ["--import", tsx, join(CORE_DIR, "src", "mcp", "gate.ts")]
+    return {
+      type: "stdio",
+      command: process.execPath,
+      args,
+      env: { ASSISTANT_URL: `http://127.0.0.1:${this.port}`, ASSISTANT_TOKEN: this.token, ASSISTANT_GATE_SERVER: name },
+    }
+  }
+
+  /** The real servers behind the gates, as of the brain's last start. */
+  private gated = new Map<string, ResolvedServer>()
+
+  gatedSpec(name: string): ResolvedServer | null {
+    return this.gated.get(name) ?? null
+  }
+
+  /** One of her MCP servers' tool calls: a refusal for the brain, or null to let it run (src/security). */
+  async gateMcpCall(server: string, tool: string, args: unknown): Promise<string | null> {
+    if (!this.gated.has(server)) return `Refused by Core: ${server} isn't one of your servers now.`
+    const a = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, any>) : {}
+    return this.security.check({ kind: "mcp", server, tool, args: a }, this.toolTrust)
+  }
+
+  /** Her enabled, usable servers for this harness, each behind its gate; the rest are logged and told once. */
   private ownServers(harness: BrainHarness): Record<string, ResolvedServer> {
     const { servers, skipped } = brainServers(this.mcp.read())
     this.mcpState.clear()
@@ -746,17 +826,11 @@ export class Assistant {
       this.mcpState.set(sk.name, { status: "skipped", error: sk.reason })
       this.mcpProblem(sk.name, `was left out: ${sk.reason}`)
     }
-    if (harness === "codex") {
-      for (const [name, s] of Object.entries(servers)) {
-        if (s.type !== "sse") continue
-        delete servers[name]
-        this.mcpState.set(name, { status: "skipped", error: "Codex can't use SSE servers" })
-        this.mcpProblem(name, "was left out: Codex can't use SSE servers (switch to Claude, or use its HTTP url)")
-      }
-    }
+    void harness // every server reaches either harness as a stdio gate (Codex included, SSE servers too)
+    this.gated = new Map(Object.entries(servers))
     for (const name of Object.keys(servers)) this.mcpState.set(name, { status: "starting" })
-    if (Object.keys(servers).length) this.log(`mcp: her servers ${Object.keys(servers).join(", ")}`)
-    return servers
+    if (Object.keys(servers).length) this.log(`mcp: her servers ${Object.keys(servers).join(", ")} (each behind Core's gate)`)
+    return Object.fromEntries(Object.keys(servers).map((name) => [name, this.gateLaunch(name)]))
   }
 
   /** One of her servers can't be used: logged, and said once in the next turn. */
@@ -793,13 +867,34 @@ export class Assistant {
     const followUpUntil = open ? Number.MAX_SAFE_INTEGER : this.followUpUntil
     const g = gate(input, { followUpUntil }, now, this.wakeOptions(now))
     if (!input.direct) this.maybeWakeNotice(g, input.text)
+    // Learning his voice: what he says is a sample, not a request.
+    if (this.security.enrolling && !input.direct) return this.enrollFrom(g, input, resume)
     const wasBarge = this.bargePending
     this.bargePending = false
     this.lastHeard = input.text
+    // Whose voice it is: every request (and stop) is checked once she knows his voice (src/security).
+    let trust: Trust = "owner"
+    if (g.action === "turn" || g.action === "stop") {
+      const v = this.security.judge(input.voice, { typed: input.source !== "app", sampleError: input.voiceError })
+      trust = v.trust
+      if (this.security.checking || input.voice) this.log(`voice: ${v.note}`)
+      if (trust === "guest" && (g.action === "stop" || this.config.security.voice.unverified !== "guest")) {
+        if (resume) queueMicrotask(() => this.mouth.release())
+        if (wasBarge) this.noWordsAfterBarge("not his voice")
+        const mode = this.config.security.voice.unverified
+        this.log(`not his voice (${mode}): ${input.text}`)
+        if (mode === "refuse" && g.action === "turn" && g.via === "wake" && now - this.refusedAt > REFUSAL_EVERY_MS) {
+          this.refusedAt = now
+          this.say(REFUSAL_LINE)
+        }
+        this.changed()
+        return { action: "ignore", reason: "not his voice" }
+      }
+    }
     // Only a name said as itself switches who answers; follow-ups, mishearings
     // ("Vara", "Hey there,"), timeouts and new sessions keep the last one.
     if (g.action !== "ignore" && g.persona) this.switchPersona(g.persona, "named")
-    if (resume && continues(resume, g, now) && g.action === "turn") return this.resumeTurn(resume, g.text, input)
+    if (resume && continues(resume, g, now) && g.action === "turn") return this.resumeTurn(resume, g.text, { ...input, trust })
     // Not a continuation: whatever happens next, her held answer isn't held any more.
     if (resume) queueMicrotask(() => this.mouth.release())
     if (wasBarge && g.action !== "turn" && g.action !== "stop") this.noWordsAfterBarge(g.action === "ignore" ? `ignored: ${g.reason}` : "just her name")
@@ -820,7 +915,7 @@ export class Assistant {
       case "turn": {
         this.lines.push({ who: "shawn", text: g.text, at: now })
         this.trimLines()
-        if (this.current && this.steer(this.current, g.text, wasBarge)) {
+        if (this.current && this.steer(this.current, g.text, wasBarge, trust)) {
           this.changed()
           return { ...g, turnId: this.current.id }
         }
@@ -828,15 +923,47 @@ export class Assistant {
           // Shawn spoke again before Vera answered: what she was going to
           // say is stale. Cut it, stop the brain, and answer this instead
           // (the new turn starts as soon as the old one winds down).
-          this.queue.push({ ...input, text: g.text })
+          this.queue.push({ ...input, text: g.text, trust })
           this.supersede(this.current, g.text)
           this.changed()
           return g
         }
-        const rec = this.beginTurn(g.text, wasBarge ? "barge-in" : g.via, input.end)
+        const rec = this.beginTurn(g.text, wasBarge ? "barge-in" : g.via, input.end, trust)
         return { ...g, turnId: rec.id }
       }
     }
+  }
+
+  /** One utterance while she learns his voice: a sample, or "stop". Nothing reaches the brain. */
+  private enrollFrom(g: GateResult, input: UtteranceInput, resume: Resumable | null): GateResult {
+    if (resume) queueMicrotask(() => this.mouth.release())
+    this.bargePending = false
+    if (g.action === "stop") {
+      this.security.cancelEnrollment()
+      this.say("Okay, I stopped learning your voice.")
+      return g
+    }
+    const r = this.security.enrollSample(input.voice, input.voiceError)
+    if (r.state === "done") {
+      this.say(r.dropped ? "Got it. I know your voice now; I left out a bit that didn't sound like you." : "Got it. I know your voice now.")
+      this.openFollowUp()
+    } else {
+      if (r.state === "skipped") this.log(`voice id: sample skipped (${r.why}): ${input.text}`)
+      this.openFollowUp(60)
+    }
+    this.changed()
+    return { action: "ignore", reason: "learning his voice" }
+  }
+
+  /** The trust tool calls run under: the running turn's, else the last turn's. */
+  get toolTrust(): Trust {
+    return this.current?.trust ?? this.lastTrust
+  }
+
+  /** voice_id learn: his next utterances (no wake word needed) teach his voiceprint. */
+  learnVoice(): void {
+    this.security.startEnrollment()
+    this.openFollowUp(60)
   }
 
   /** His words `text` finish the turn `resume` names: one message, her answer to the first part dropped. */
@@ -846,15 +973,16 @@ export class Assistant {
     this.trimLines()
     const first = this.turns.find((t) => t.id === resume.turnId)
     if (first) first.muted = true
+    const trust: Trust = input.trust === "guest" || first?.trust === "guest" ? "guest" : "owner"
     this.log(`turn ${resume.turnId} continued (${resume.why}): ${truncate(whole, 160)}`)
     const note = resumeNote(resume.why)
-    if (this.current && this.steer(this.current, text, resume.why === "barge")) {
+    if (this.current && this.steer(this.current, text, resume.why === "barge", trust)) {
       this.changed()
       return { action: "turn", text: whole, via: "followup", turnId: this.current.id }
     }
     if (this.current) {
       // Still thinking: cut it; the queue starts the whole message once it winds down.
-      this.queue.push({ ...input, text: whole })
+      this.queue.push({ ...input, text: whole, trust })
       this.supersede(this.current, whole, note)
       this.changed()
       return { action: "turn", text: whole, via: "followup" }
@@ -862,7 +990,7 @@ export class Assistant {
     const { cut, dropped } = this.mouth.cut(true)
     if (cut || dropped.length) this.log(`turn ${resume.turnId}: dropped its held answer (${[cut, ...dropped].filter(Boolean).length} line(s))`)
     this.superseded = note
-    const rec = this.beginTurn(whole, "resumed", input.end)
+    const rec = this.beginTurn(whole, "resumed", input.end, trust)
     return { action: "turn", text: whole, via: "followup", turnId: rec.id }
   }
 
@@ -881,11 +1009,14 @@ export class Assistant {
     return new Promise((resolve) => this.turnWaiters.set(id, resolve))
   }
 
-  private beginTurn(text: string, via: string, heardEndAt?: number): TurnRecord {
+  private beginTurn(text: string, via: string, heardEndAt?: number, trust: Trust = "owner"): TurnRecord {
+    if (trust === "guest") this.log(`turn ${this.turnSeq + 1}: a guest's (not his voice): only open tools`)
+    this.lastTrust = trust
     const rec: TurnRecord = {
       id: ++this.turnSeq,
       text,
       via,
+      trust,
       persona: this.persona.name,
       brain: "",
       startedAt: Date.now(),
@@ -985,10 +1116,16 @@ export class Assistant {
    * can't take them (Codex): the caller then supersedes the turn, which
    * waits for the tools before it stops the brain.
    */
-  private steer(rec: TurnRecord, text: string, talkedOver: boolean): boolean {
+  private steer(rec: TurnRecord, text: string, talkedOver: boolean, trust: Trust = "owner"): boolean {
     const brain = this.brain
     if (!brain?.steer || rec.durationMs !== undefined || this.current !== rec) return false
     if (!this.toolRunning && !rec.toolBarge && !rec.steered) return false
+    // A guest's words in his turn make the rest of it a guest's: tools check the turn's trust.
+    if (trust === "guest" && rec.trust !== "guest") {
+      rec.trust = "guest"
+      this.lastTrust = "guest"
+      this.log(`turn ${rec.id}: a guest's words went in; only open tools from now on`)
+    }
     const running = this.runningTools()
     const i = this.interruption
     const heard = i && i.said.length ? ` He'd heard: "${truncate(i.said.join(" "), 200)}".` : ""
@@ -1001,7 +1138,9 @@ export class Assistant {
       `[Shawn ${talkedOver ? "talked over you" : "went on"} ${work}. Your speech stopped; your tools didn't, and their results are still yours.${heard}${cut} ` +
       `When you have what you were waiting for, answer his earlier request ("${truncate(oneLine(rec.text), 300)}") and what he says now, together, in one answer. Don't start that work again.]${persona}
 
-[${time}] Shawn: ${text}`
+${trust === "guest" ? `${GUEST_NOTE}
+
+[${time}] Guest` : `[${time}] Shawn`}: ${text}`
     if (!brain.steer(msg)) return false
     this.interruption = null
     const { cut: c, dropped } = this.mouth.cut(true)
@@ -1128,7 +1267,7 @@ export class Assistant {
     try {
       const brain = await this.ensureBrain()
       rec.brain = brain.label
-      const msg = this.composeTurn(rec.text, rec.persona)
+      const msg = this.composeTurn(rec.text, rec.persona, rec.trust)
       rec.startedAt = Date.now() // measure from hand-off, not from brain start
       this.log(`turn ${rec.id} -> ${brain.label}: ${truncate(oneLine(msg), 1200)}`)
       result = await this.withDeadline(rec, brain, brain.turn(msg), (why) => (timedOut = why))
@@ -1159,11 +1298,11 @@ export class Assistant {
     this.changed()
     if (this.queue.length) {
       const q = this.queue.splice(0)
-      this.beginTurn(q.map((u) => u.text).join(" … "), "queued", q[q.length - 1].end)
+      this.beginTurn(q.map((u) => u.text).join(" … "), "queued", q[q.length - 1].end, q.some((u) => u.trust === "guest") ? "guest" : "owner")
     }
   }
 
-  private composeTurn(text: string, persona?: string): string {
+  private composeTurn(text: string, persona?: string, trust: Trust = "owner"): string {
     const parts: string[] = []
     if (this.recapNext) {
       this.recapNext = false
@@ -1183,13 +1322,17 @@ export class Assistant {
     }
     const held = this.takeHeldResults()
     if (held) parts.push(held)
-    const digest = this.inbox.takeDigest()
+    // His inbox is his: it waits for his own next turn.
+    const digest = trust === "guest" ? null : this.inbox.takeDigest()
     if (digest) parts.push(digest)
     const mcpNote = this.takeMcpNote()
     if (mcpNote) parts.push(mcpNote)
     const time = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
     if (persona) parts.push(`[Shawn is talking to ${persona}]`)
-    parts.push(`[${time}] Shawn: ${text}`)
+    if (trust === "guest") {
+      parts.push(GUEST_NOTE)
+      parts.push(`[${time}] Guest: ${text}`)
+    } else parts.push(`[${time}] Shawn: ${text}`)
     return parts.join("\n\n")
   }
 

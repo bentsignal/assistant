@@ -187,6 +187,15 @@ impl<B: Backend, S: Sink> Utterances<B, S> {
         (self.epoch_base_ms + position as f64 * 1_000.0 / SAMPLE_RATE as f64).round() as u64
     }
 
+    /// The kept audio between two epoch times (a final's `start` and
+    /// `end`): what Voice ID embeds. Empty once it has left the ring.
+    pub(crate) fn audio_between(&self, start_ms: u64, end_ms: u64) -> Vec<f32> {
+        let position = |ms: u64| {
+            ((ms as f64 - self.epoch_base_ms).max(0.0) * SAMPLE_RATE as f64 / 1_000.0) as usize
+        };
+        self.slice(position(start_ms), position(end_ms))
+    }
+
     fn slice(&self, from: usize, to: usize) -> Vec<f32> {
         let end = self.ring_first + self.ring.len();
         let from = from.clamp(self.ring_first, end) - self.ring_first;

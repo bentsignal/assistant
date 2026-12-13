@@ -21,12 +21,14 @@
 //
 // The talk-over step (--skip-skills leaves it out) gives
 // her a throwaway skill that naps 5 s through run_command, talks to her while
-// it runs, and checks the command still finished and his words became the
-// next message.
+// it runs, and checks the command still finished and his words went into the
+// running turn.
 //
 // The acknowledgement step asks something that needs a slow tool and checks
 // that a line went to the App before the first tool other than speak (Core's
 // own "One sec." or hers).
+//
+// The voice ID step asks whether voice ID is set up (voice_id status).
 //
 // The skill steps teach her a skill by voice (wrapping `hostname`), check she
 // runs it on the next turn, then have her remove it.
@@ -181,6 +183,8 @@ if (!argv.includes("--skip-codex")) {
   results.push(await step("codex answers", `Hey ${NAME}, say ready.`, ["speak"]))
   results.push(await step("use claude", `Hey ${NAME}, use claude.`, ["set_brain"]))
 }
+// Voice ID: she can reach the new tool, and says what's set up.
+results.push(await step("voice id status", `Hey ${NAME}, is voice ID set up? Check, don't change anything.`, ["voice_id"]))
 results.push(await step("prompt edit", `Hey ${NAME}, remember to keep answers under two sentences.`, ["edit_system_prompt"]))
 results.push(await step("prompt revert", `Hey ${NAME}, undo that last change to your prompt.`, ["revert_system_prompt"]))
 
@@ -256,10 +260,12 @@ async function talkOverStep() {
     const done = await waitLog(read, /tool run_command -> Exit 0 \(smoke-nap\)\. nap-done/, 20_000)
     console.log(`${done ? "PASS" : "FAIL"} the command finished although he talked over it`)
     out.push(!!done)
-    const held = await waitLog(read, /turn \d+ -> [^\n]*run_command finished and returned[^\n]*kiwi|turn \d+ -> [^\n]*kiwi/, TIMEOUT_MS)
-    console.log(`${held ? "PASS" : "FAIL"} his words were the next message`)
+    // Claude takes his words into the running turn (08eb9917); she answers both once the command returns.
+    const held = await waitLog(read, /his words go into the running turn \(run_command still running\)[^\n]*kiwi/, TIMEOUT_MS)
+    console.log(`${held ? "PASS" : "FAIL"} his words went into the running turn`)
     out.push(!!held)
-    const deferred = /still running, so the brain stops once it returns/.test(read())
+    const answered = await waitLog(read, /tool speak \{[^\n]*[Kk]iwi/, TIMEOUT_MS)
+    const deferred = !!answered && !/interrupting the brain|stopping the brain now/.test(read())
     console.log(`${deferred ? "PASS" : "FAIL"} the brain wasn't stopped while the command ran`)
     out.push(deferred)
     await Promise.race([Promise.all([first, second]), sleep(30_000)])

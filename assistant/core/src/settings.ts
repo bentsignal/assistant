@@ -1,5 +1,6 @@
 import { existsSync, statSync } from "node:fs"
 import type { AssistantConfig } from "./config.ts"
+import { checkPatterns } from "./security/policy.ts"
 
 /**
  * The keys of ~/.assistant/config.json she may read and set by voice
@@ -22,6 +23,7 @@ export type KeySchema =
   | { type: "enum"; values: string[]; nullable?: boolean }
   | { type: "words" }
   | { type: "path"; kind: "file" | "dir"; nullable?: boolean }
+  | { type: "patterns" }
 
 export interface KeyDef {
   schema: KeySchema
@@ -70,6 +72,15 @@ export const SETTINGS: Record<string, KeyDef> = {
   "voice.defaultVolume": num(0.05, 1, "app", "Her volume until the App reports one."),
   "app.updates.channel": { schema: { type: "enum", values: ["stable", "nightly"], nullable: true }, applies: "app", about: "Which release channel updates follow (update_channel does this)." },
   "app.updates.check": { schema: { type: "boolean" }, applies: "app", about: "Check for updates by itself." },
+  // Security keys are sensitive actions themselves (src/security/policy.ts): his voice, and an approval when one is set up.
+  "security.voice.enabled": { schema: { type: "boolean" }, applies: "now", about: "Check that it's Shawn's voice on every turn (once she knows his voice)." },
+  "security.voice.threshold": num(0, 0.95, "now", "How close to his voiceprint a turn must score to count as his (higher is stricter; each turn's score is in the log)."),
+  "security.voice.unverified": { schema: { type: "enum", values: ["refuse", "ignore", "guest"] }, applies: "now", about: "Someone whose voice isn't his: refuse (one short line, nothing reaches you), ignore (silence), or guest (you talk, but nothing of his)." },
+  "security.voice.learn": { schema: { type: "boolean" }, applies: "now", about: "Keep improving his voiceprint from his verified turns." },
+  "security.approval.approver": { schema: { type: "enum", values: ["none", "test"] }, applies: "now", about: "Who approves sensitive actions: none (his voice is enough) or test." },
+  "security.approval.minutes": num(0, 1440, "now", "How long one approval lasts before sensitive actions ask again."),
+  "security.approval.timeoutSeconds": num(10, 900, "now", "How long a sensitive action waits for his approval before it's cancelled."),
+  "security.sensitive": { schema: { type: "patterns" }, applies: "now", about: "What counts as sensitive: tool:<name>, skill:<name>, mcp:<server>[/<tool>], t3:remote (globs with *)." },
   "app.updates.trayBadge": { schema: { type: "boolean" }, applies: "app", about: "A quiet dot on the tray icon when an update is available." },
 }
 
@@ -144,6 +155,8 @@ export function checkValue(
       if (words.length > 20 || words.some((w) => !/^[\p{L}'-]{2,30}$/u.test(w))) throw new Error(`${key} is up to 20 single words`)
       return words
     }
+    case "patterns":
+      return checkPatterns(raw)
     case "path": {
       if (typeof raw !== "string" || !raw.trim()) throw new Error(`${key} is a path`)
       const p = raw.trim().replace(/^"|"$/g, "")
