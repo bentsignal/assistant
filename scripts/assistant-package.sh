@@ -41,6 +41,17 @@ echo "packaging $label ($channel, ${commit:0:8})"
 
 winpath() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
+# zip dest member...: extracts the members into dest, without their folders
+# (unzip -j). CI's Windows runners no longer ship unzip; Python's zipfile does.
+unzip_flat() {
+  local zip=$1 dest=$2; shift 2
+  if command -v unzip >/dev/null; then unzip -q -j -o "$zip" "$@" -d "$dest"; return; fi
+  python -c 'import os, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+for m in sys.argv[3:]:
+    with open(os.path.join(sys.argv[2], os.path.basename(m)), "wb") as f:
+        f.write(z.read(m))' "$zip" "$dest" "$@"
+}
 fetch() { # url dest: downloads once into the cache
   if [ ! -f "$2" ]; then curl -fsSL --retry 3 -o "$2.part" "$1" && mv "$2.part" "$2"; fi
 }
@@ -72,7 +83,7 @@ fetch "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" "$cache/node-$NODE
 want=$(grep " $node_zip\$" "$cache/node-$NODE_VERSION-SHASUMS256.txt" | cut -d' ' -f1)
 [ "$(sha256 "$cache/$node_zip")" = "$want" ] || { echo "$node_zip checksum mismatch" >&2; rm -f "$cache/$node_zip"; exit 1; }
 mkdir -p "$stage/node"
-unzip -q -j -o "$cache/$node_zip" "node-v$NODE_VERSION-win-x64/node.exe" "node-v$NODE_VERSION-win-x64/LICENSE" -d "$stage/node"
+unzip_flat "$cache/$node_zip" "$stage/node" "node-v$NODE_VERSION-win-x64/node.exe" "node-v$NODE_VERSION-win-x64/LICENSE"
 
 # 4. uv, checked against its release's .sha256.
 uv_zip=uv-x86_64-pc-windows-msvc.zip
@@ -81,7 +92,7 @@ fetch "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/$uv_zip.sha
 want=$(cut -d' ' -f1 < "$cache/uv-$UV_VERSION.zip.sha256")
 [ "$(sha256 "$cache/uv-$UV_VERSION.zip")" = "$want" ] || { echo "uv checksum mismatch" >&2; rm -f "$cache/uv-$UV_VERSION.zip"; exit 1; }
 mkdir -p "$stage/tools"
-unzip -q -j -o "$cache/uv-$UV_VERSION.zip" uv.exe -d "$stage/tools"
+unzip_flat "$cache/uv-$UV_VERSION.zip" "$stage/tools" uv.exe
 
 # 5. The voice service's code and its lock (its venv is made from the lock on the PC).
 mkdir -p "$stage/voice"
