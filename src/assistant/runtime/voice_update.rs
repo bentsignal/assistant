@@ -10,15 +10,22 @@
 use std::time::{Duration, Instant};
 
 use super::{Controller, Msg};
-use crate::assistant::protocol::{AppEvent, UpdateAction};
+use crate::assistant::protocol::{AppEvent, HudState, UpdateAction};
 use crate::assistant::update::{self, Channel, Offer, Phase, install, stamp};
 use crate::rune_ui::assistant::UiAction;
 
 /// Her "updating" line gets this long to start and finish before the app
 /// quits for the switch...
 const SAY_IT_FOR: Duration = Duration::from_secs(3);
-/// ...but the switch never waits longer than this.
-const HAND_OVER_WITHIN: Duration = Duration::from_secs(15);
+/// ...and the switch waits for her (her line, an answer Core is still on)
+/// no longer than this...
+const HAND_OVER_WITHIN: Duration = Duration::from_secs(30);
+/// ...but never quits while he's talking, or within this of his last words
+/// (a pause between sentences): quitting ends listening mid-sentence
+/// (2026-12-13, an update she started cut him off as he went on).
+const HIS_PAUSE: Duration = Duration::from_secs(2);
+/// Only a microphone stuck open holds it past this.
+const HAND_OVER_LATEST: Duration = Duration::from_secs(120);
 /// The rollback notice waits for Core and the voice, as the confirm does.
 const CORE_UP: Duration = Duration::from_secs(8);
 const VOICE_UP: Duration = Duration::from_secs(25);
@@ -33,8 +40,9 @@ pub(super) struct VoiceUpdates {
     request: Option<Request>,
     /// An install she asked for is running (since then).
     installing: Option<Instant>,
-    /// Ready, waiting for her line to finish.
-    hand_over: Option<(Offer, Instant)>,
+    /// Ready, waiting for her line to finish and for him to stop talking
+    /// (whether that was logged).
+    hand_over: Option<(Offer, Instant, bool)>,
     /// A rollback this version hasn't said yet.
     rollback: Option<install::Failure>,
 }
@@ -172,19 +180,35 @@ impl Controller {
         let Some(since) = self.voice_updates.installing.take() else {
             return false;
         };
-        self.voice_updates.hand_over = Some((offer.clone(), since));
+        self.voice_updates.hand_over = Some((offer.clone(), since, false));
         true
     }
 
     pub(super) fn release_held_hand_over(&mut self) {
-        let Some((_, since)) = &self.voice_updates.hand_over else {
+        let Some((_, since, logged)) = &mut self.voice_updates.hand_over else {
             return;
         };
-        let quiet = self.speaking.is_none() && self.held.is_empty() && self.ledger.is_empty();
-        if (quiet && since.elapsed() >= SAY_IT_FOR) || since.elapsed() >= HAND_OVER_WITHIN {
-            let (offer, _) = self.voice_updates.hand_over.take().expect("checked");
-            let _ = self.messages.send(Msg::HandOver(offer));
+        let floor = Floor {
+            since: since.elapsed(),
+            talking: self.utterance_open || self.voice_hold.is_some(),
+            heard: self.heard_at.elapsed(),
+            busy: self.speaking.is_some()
+                || !self.held.is_empty()
+                || !self.ledger.is_empty()
+                || self.core_hud == HudState::Thinking,
+        };
+        if !may_hand_over(floor) {
+            if !*logged && floor.since >= SAY_IT_FOR && floor.his_turn() {
+                *logged = true;
+                tracing::info!("updating: the switch waits until he's finished talking");
+            }
+            return;
         }
+        if floor.since >= HAND_OVER_LATEST && floor.his_turn() {
+            tracing::warn!("updating: the microphone has been open for minutes; switching anyway");
+        }
+        let (offer, ..) = self.voice_updates.hand_over.take().expect("checked");
+        let _ = self.messages.send(Msg::HandOver(offer));
     }
 
     /// Once, in the version a failed update rolled back to: Core says so,
@@ -241,5 +265,115 @@ impl Controller {
             message,
             installed: update::can_apply(),
         });
+    }
+}
+
+/// What the switch to a new version waits on, once it's ready.
+#[derive(Clone, Copy, Debug)]
+struct Floor {
+    /// Since the install she started.
+    since: Duration,
+    /// He's mid-utterance, or his last final is still on its way to Core.
+    talking: bool,
+    /// Since his last words.
+    heard: Duration,
+    /// She's speaking or about to, or Core is still on a turn (his words
+    /// that turn answers would be lost with it).
+    busy: bool,
+}
+
+impl Floor {
+    fn his_turn(&self) -> bool {
+        self.talking || self.heard < HIS_PAUSE
+    }
+}
+
+/// Quitting ends listening, so the switch never comes while he's talking;
+/// it waits for her (`busy`) only so long.
+fn may_hand_over(floor: Floor) -> bool {
+    if floor.since >= HAND_OVER_LATEST {
+        return true;
+    }
+    if floor.his_turn() {
+        return false;
+    }
+    floor.since >= HAND_OVER_WITHIN || (!floor.busy && floor.since >= SAY_IT_FOR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    /// GamerBox, 2026-12-13 18:57: "Do you want to go ahead and update?",
+    /// and he went on. The install started at :37.93, was ready at :39.53;
+    /// he started again at :40.16 and the app quit at :40.95 (3.02 s in,
+    /// nothing of hers playing), cancelling his utterance ("quitting").
+    #[test]
+    fn never_quits_while_he_is_talking() {
+        let mid_sentence = Floor {
+            since: at(3_020),
+            talking: true,
+            heard: at(100),
+            busy: false,
+        };
+        assert!(!may_hand_over(mid_sentence));
+        // Not even once her wait is up.
+        assert!(!may_hand_over(Floor {
+            since: at(60_000),
+            busy: true,
+            ..mid_sentence
+        }));
+        // His final is in, but he's only paused between sentences.
+        assert!(!may_hand_over(Floor {
+            talking: false,
+            heard: at(800),
+            ..mid_sentence
+        }));
+        // Core is answering what he said: wait for it, a while.
+        let answering = Floor {
+            since: at(9_000),
+            talking: false,
+            heard: at(5_000),
+            busy: true,
+        };
+        assert!(!may_hand_over(answering));
+        assert!(may_hand_over(Floor {
+            busy: false,
+            ..answering
+        }));
+        assert!(may_hand_over(Floor {
+            since: HAND_OVER_WITHIN,
+            ..answering
+        }));
+    }
+
+    #[test]
+    fn switches_once_her_line_is_out_and_he_is_quiet() {
+        let quiet = Floor {
+            since: at(3_000),
+            talking: false,
+            heard: at(30_000),
+            busy: false,
+        };
+        assert!(may_hand_over(quiet));
+        assert!(!may_hand_over(Floor {
+            since: at(1_000),
+            ..quiet
+        }));
+        assert!(!may_hand_over(Floor {
+            busy: true,
+            ..quiet
+        }));
+        // A microphone stuck open doesn't hold an update forever.
+        assert!(may_hand_over(Floor {
+            since: HAND_OVER_LATEST,
+            talking: true,
+            heard: at(0),
+            busy: true
+        }));
     }
 }

@@ -435,7 +435,10 @@ fresh check first; `install` answers `started` as soon as the download
 begins (or `up_to_date`, `no_release`, `failed` with the updater's reason),
 then the App's own install and supervised switch run exactly as for the
 Update button, holding the switch until her one "Updating, back in a
-moment" line has played (at most 15 s). Without an `id`, the App reports
+moment" line has played and Core is off its turn (at most 30 s), and never
+quitting while he's talking: it waits until his utterance is over and he's
+been quiet 2 s (quitting ends listening; only a microphone stuck open for
+2 minutes overrides it). Without an `id`, the App reports
 what really happened: `failed` (an install she started failed), `back`
 (this version confirmed it started cleanly: Core says "I'm back, on
 <version>", from `running`, once, in the current persona's voice), or

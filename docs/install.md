@@ -111,7 +111,7 @@ supervisor, downloads) and `assistant-app.log`.
 
 By voice ("update yourself"), Core asks the App over the protocol and the App
 runs this same updater (DESIGN.md, updates by voice): she says one line while
-it installs, and after the switch the new version says "I'm back, on
+it installs, the switch waits until he's finished talking, and after the switch the new version says "I'm back, on
 <version>" (or, once, that it rolled back and why).
 
 From a terminal: `assistant update` checks, `assistant update --install` does
