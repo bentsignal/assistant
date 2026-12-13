@@ -57,6 +57,14 @@ export const paths = {
   get voiceprint() {
     return join(assistantHome(), "voiceprint.json")
   },
+  /** The paired iPhone (src/security/phone): owner-only, never in the repo. */
+  get phone() {
+    return join(assistantHome(), "phone.json")
+  },
+  /** His APNs key (AuthKey_<id>.p8), for the phone approver's pushes. */
+  get apnsDir() {
+    return join(assistantHome(), "apns")
+  },
   /** Core's small runtime state (Vera's last volume). */
   get state() {
     return join(assistantHome(), "core-state.json")

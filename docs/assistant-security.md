@@ -8,7 +8,7 @@ prompt-injected, so it can't decide, mint, extend or see any of this.
 1. **Voice ID on every turn.** Is it Shawn's voice?
 2. **A second factor for sensitive actions.** His mail, his accounts, his
    other machines, computer use: his voice *and* a recent approval (on his
-   phone, once a phone approver exists; until then his voice is enough).
+   iPhone, once it's paired; until then his voice is enough).
 
 ## Voice ID
 
@@ -108,7 +108,7 @@ servers this way too.
 
 ## Approvals
 
-`security.approval`: `approver` (`none`, or `test`), `minutes` (30: one
+`security.approval`: `approver` (`none`, `phone` or `test`), `minutes` (30: one
 approval covers every sensitive action until it runs out), `timeoutSeconds`
 (120).
 
@@ -118,14 +118,146 @@ approval covers every sensitive action until it runs out), `timeoutSeconds`
   told why. Calls that come while one is pending share that request.
 - The approval lives only in Core's memory: a restart, a new voiceprint or
   forgetting his voice ends it.
-- `approver: "none"` (the default until a phone approver exists): sensitive
+- `approver: "none"` (the default until he pairs his phone): sensitive
   actions need his voice only.
 - The **test approver** answers as `security.approval.test.decision` says:
   `approve`, `deny`, or `wait` for `POST /api/approval
   {"decision":"approved"|"denied","id"?}` on the loopback port. It's for
   tests and for trying the flow.
 - An approver implements `Approver.request(req, signal)` in
-  `src/security/approvals.ts`; the phone approver plugs in there.
+  `src/security/approvals.ts`; the phone approver (below) is one.
+
+## The phone approver
+
+`approver: "phone"`: his iPhone approves, with Face ID. All native and
+direct: the iOS app (`assistant/ios`), Apple's push service to wake it, and
+the app talking straight to Core on the machine she runs on, over his LAN at
+home or Tailscale away. No web page, no server of ours, no paid API.
+
+1. A sensitive action waits; Core makes a request (a random id and a
+   one-time nonce, what would run, and when it expires: `timeoutSeconds`).
+2. Core sends a push through APNs with his developer account's key. The
+   push says only "Vera needs your OK." and the request id: what she wants
+   to do never goes through Apple.
+3. He opens it. The app fetches the request from Core (sealed, below) and
+   shows what would run, with **Approve** and **Deny**.
+4. **Approve** signs the request with the app's Secure Enclave key, which
+   needs Face ID to use (`biometryCurrentSet`: a new face enrolled on the
+   phone voids the key, and he pairs again). Core checks the signature
+   against the key it stored at pairing, and the action runs; the approval
+   lasts `minutes` as always. **Deny** cancels it.
+5. Nobody answers (phone off, out of reach, push not configured): the
+   action waits out `timeoutSeconds`, then she says it didn't run. Nothing
+   else can approve; there is no fallback.
+
+**Why it holds.** Reaching Core's phone port isn't enough: every body is
+sealed with the pairing secret, and an approval also needs his face on his
+phone. The signature covers the action's text (hashed), the request id, its
+nonce, the phone, Core, and the expiry, so it can't be replayed, moved to
+another request, or used for anything but what the app showed him. The
+brain sees none of it. Plain HTTP is fine because of the sealing: no
+certificates to manage.
+
+**Pairing.** Settings › Phone › Pair iPhone (at the PC) shows a QR code for
+five minutes. The app scans it (or the iPhone camera opens it, as an
+`assistant-approver://` link), makes its key, and sends Core its public key
+and push token. Pairing sets `approver` to `phone`; one phone at a time (a
+new pairing replaces the old one). **Unpairing**: Settings › Phone ›
+Unpair (sets `approver` back to `none`: he's at the PC; the port closes, so
+the app says it can't reach her until he unpairs it there too), or Unpair
+in the app (Core forgets the phone, and sensitive actions are refused until
+he pairs again or sets `approver` at the PC). Core keeps the pairing in
+`~/.assistant/phone.json` (owner-only, never in the repo); the app keeps its
+side in the iPhone's keychain.
+
+**The port.** Core opens the phone port (`security.approval.phone.port`,
+7317) only while a phone is paired or a QR is showing, on every interface,
+and answers nothing there but the phone protocol. **The firewall**: the
+first Pair iPhone asks Windows (one UAC prompt) for an inbound rule for that
+port on private networks, "Assistant phone approver (TCP 7317)"
+(`src/security/phone/firewall.ts`). A rule for the port, not for Core's
+node.exe, because node.exe moves with every release and Windows would ask
+again after each update. Windows counts the Tailscale network as private,
+so that's enough wherever he is with Tailscale on; his home LAN works
+directly only if Windows counts it as private too. Declined, Windows asks
+about node.exe itself instead. The QR lists
+every address the phone might reach Core on: each LAN address, the
+Tailscale address (100.x) when Tailscale runs, and `<hostname>.local`. The
+app tries them all at once and uses the first that answers.
+
+**Push setup** (once, by Shawn): an APNs key from his Apple developer
+account (Certificates, IDs & Profiles › Keys, with Apple Push Notifications)
+saved as `~/.assistant/apns/AuthKey_<KEYID>.p8`, and in `config.json`:
+
+```json
+"security": { "approval": { "phone": { "apns": { "keyId": "ABC123DEFG", "teamId": "39K6A9FP99" } } } }
+```
+
+The key file is found by its id (or `apns.keyFile`). The topic is the app's
+bundle id (`com.bentsignal.assistant.approver`); the APNs environment
+(sandbox for an Xcode install, production for TestFlight) comes from the
+app at pairing. Without a key, requests still wait for the app (he can open
+it by hand), and the log says the push couldn't be sent.
+
+### The protocol (v1)
+
+Core: `src/security/phone/`. App: `assistant/ios`. Test vectors in
+`assistant/core/test/phone.test.ts` pin both to the same bytes.
+
+**QR code**: `assistant-approver://pair?p=<base64url(JSON)>` with
+
+```json
+{"v":1, "core":"<Core id, 16 hex>", "name":"Vera", "urls":["http://192.168.1.20:7317","http://100.88.232.32:7317","http://winserve.local:7317"],
+ "code":"<pairing code, 16 hex>", "secret":"<32 random bytes, base64url>", "exp":<ms since epoch>}
+```
+
+**Sealing.** `key = HKDF-SHA256(ikm: secret, salt: "assistant-approver",
+info: "v1 box", 32 bytes)`. A box is AES-256-GCM, base64url of
+`nonce(12) || ciphertext || tag(16)` (CryptoKit's `SealedBox.combined`), AAD
+`assistant-approver/v1/<op>` for a request and
+`assistant-approver/v1/<op>/reply` for its reply. The plaintext is JSON.
+
+**Requests**: `POST <url>/v1/<op>`, body `{"id": "<pairing code for pair,
+else the device id>", "box": "<sealed>"}`. Every request's plaintext
+carries `ts` (ms since epoch; Core refuses more than 120 s off) and `n` (16
+random bytes, base64url; Core refuses one it has seen). A reply is
+`200 {"box": "<sealed reply>"}`; a reply's plaintext carries `ts` and `ok`
+(`false` with `error` when Core refused it). Outside the box: `410
+{"error":"unpaired"}` (unknown device: the app forgets the pairing), `400`
+for a body or box that doesn't open, `409` for a stale `ts` or a replayed `n`.
+
+| op | request (plus `ts`, `n`) | reply (plus `ts`, `ok`) |
+| --- | --- | --- |
+| `pair` | `device: {name, publicKey, apnsToken, apnsEnv}` | `deviceId`, `core`, `name` |
+| `sync` | `apnsToken?` (a new token) | `name`, `pending: [{rid, nonce, action, tool, at, expiresAt}]`, `history: [{rid, action, decision, at}]` (newest first, up to 20) |
+| `answer` | `rid`, `decision` (`approved` or `denied`), `signature` (for `approved`) | `decision`, `until` (when the approval ends, for `approved`) |
+| `unpair` | | |
+
+`publicKey` is the Secure Enclave key's X9.63 bytes (`0x04 || X || Y`, 65
+bytes), base64url. `apnsToken` is the device token in hex (`""` when he
+didn't allow notifications); `apnsEnv` is `development` or `production`.
+`decision` in history is `approved`, `denied`, `timeout` or `unavailable`.
+An `answer` that comes too late, for an unknown request, or with a bad
+signature replies `ok: false` with `error` (`expired`, `unknown request`,
+`bad signature`).
+
+**What an approval signs** (ECDSA P-256 with SHA-256, DER, base64url):
+the UTF-8 bytes of these lines joined by `\n`:
+
+```
+assistant-approval/v1
+<core>
+<deviceId>
+<rid>
+<nonce>
+<expiresAt, decimal ms>
+<sha256 hex of the action text>
+```
+
+**The push**: `{"aps": {"alert": {"title": "<her name>", "body": "Needs
+your OK."}, "sound": "default", "category": "APPROVAL"}, "core": "<core>",
+"rid": "<rid>"}`, `apns-push-type: alert`, priority 10, collapse id the
+request id, expiring with the request.
 
 ## Settings
 
@@ -138,12 +270,17 @@ changing one is itself sensitive):
 | `security.voice.threshold` | `0.3` | cosine score a turn needs (higher is stricter) |
 | `security.voice.unverified` | `refuse` | `refuse`, `ignore`, `guest` |
 | `security.voice.learn` | `true` | keep learning from his verified turns |
-| `security.approval.approver` | `none` | `none`, `test` |
+| `security.approval.approver` | `none` | `none`, `phone` (pairing sets it), `test` |
 | `security.approval.minutes` | `30` | how long an approval lasts |
 | `security.approval.timeoutSeconds` | `120` | how long a sensitive action waits |
+| `security.approval.phone.port` | `7317` | the port his iPhone reaches Core on |
+| `security.approval.phone.apns.keyId`, `.teamId` | | his APNs key (the file is `~/.assistant/apns/AuthKey_<keyId>.p8`) |
 | `security.sensitive` | see above | the patterns |
 
-`security.voice.shortMs` (1200) and `carrySeconds` (90) are file-only.
+`security.voice.shortMs` (1200) and `carrySeconds` (90) are file-only, as
+are `security.approval.phone.host` (the interface the phone port listens on;
+tests use `127.0.0.1`) and `phone.apns.keyFile`, `.topic` and `.origin`
+(another APNs host, for tests).
 
 **Locked out?** (Turns keep logging `not his voice`.) At the PC: delete
 `~/.assistant/voiceprint.json` (Core notices; nobody is checked until he

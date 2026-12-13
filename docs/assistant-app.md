@@ -112,8 +112,12 @@ The engine's `Ready`, `SpeechStart`, `Partial`, `Final`, `SpeechCancel`,
 `BargeIn`, and `Playback` go to Core as the contract's events. The app also
 shows Speaking as soon as playback starts and Listening on a barge-in,
 before Core says so. Tray, Settings, and the hotkey send `ui` events:
-`stop_talking`, `mute`/`unmute`, `settings_changed`, and `card_closed`
-(with `card_id`). A Core that (re)starts is sent `ready` again, and `mute`
+`stop_talking`, `mute`/`unmute`, `settings_changed`, `card_closed`
+(with `card_id`), and Settings › Phone's `phone_pair`, `phone_cancel` and
+`phone_unpair`. Core answers those with `phone` (also sent on `ready`):
+Settings shows Pair iPhone, the pairing QR (drawn by the app from Core's
+text), or the paired phone with Unpair (docs/assistant-security.md, "The
+phone approver"). A Core that (re)starts is sent `ready` again, and `mute`
 if muted.
 
 ### Nothing left hanging (`src/assistant/runtime.rs`, `runtime/ledger.rs`)

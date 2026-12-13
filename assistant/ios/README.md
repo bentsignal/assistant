@@ -1,0 +1,58 @@
+# Assistant phone approver (iOS)
+
+Shawn's iPhone approves Vera's sensitive actions with Face ID. Core asks
+(a push through APNs, then the app fetches the request straight from the
+PC over the LAN or Tailscale); **Approve** signs it with a Secure Enclave
+key that needs Face ID, **Deny** cancels it. The design and the wire
+protocol are in [`docs/assistant-security.md`](../../docs/assistant-security.md)
+("The phone approver", "The protocol (v1)"); Core's side is
+`assistant/core/src/security/phone/`.
+
+SwiftUI, iOS 18+, Swift 6, no packages. Bundle id
+`com.bentsignal.assistant.approver`, team `39K6A9FP99`.
+
+- `Approver/ApproverCrypto.swift`: the protocol's crypto (sealing,
+  the approval message, the signers). Must match Core byte for byte.
+- `Approver/CoreClient.swift`: one sealed request sent to every address in
+  the QR at once (4 s timeout); the first that answers wins and is tried
+  first next time.
+- `Approver/AppModel.swift`: pairing, sync, answers, push.
+- `ApproverTests/`: Core's test vectors.
+
+This is not the repo's top-level `ios/` (upstream Hex's dictation app).
+
+## Build and test
+
+```sh
+xcodebuild test -project assistant/ios/Approver.xcodeproj -scheme Approver \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+```
+
+The simulator has no Secure Enclave or Face ID, so there the app uses a
+software key and approves without asking. Pair it by opening a pairing link:
+`xcrun simctl openurl booted 'assistant-approver://pair?p=…'`.
+
+## Install on the iPhone
+
+1. On the iPhone: Settings › Privacy & Security › Developer Mode, on
+   (it restarts). Face ID must be set up.
+2. Connect it to the Mac, open `assistant/ios/Approver.xcodeproj` in Xcode,
+   pick the iPhone as the run destination and press Run. Signing is
+   automatic with the team above; Xcode registers the phone the first time.
+3. First launch from Xcode installs it as **Assistant**. A development
+   build expires after a while (7 days on a free account, a year on a paid
+   one): run it from Xcode again.
+
+## Pair
+
+1. At the PC: Settings › Phone › Pair iPhone shows a QR code for five
+   minutes.
+2. In the app: **Pair with Vera**, and scan it (or point the iPhone Camera
+   at it and open the link). Allow notifications and local network access
+   when asked.
+3. Core needs its APNs key for pushes (see "Push setup" in the doc). An
+   Xcode install pairs as `development` (APNs sandbox); a Release build
+   pairs as `production`.
+
+**Unpair** is in the app's ⋯ menu (Core forgets the phone) or at the PC.
+A new face enrolled in Face ID voids the key: unpair and pair again.

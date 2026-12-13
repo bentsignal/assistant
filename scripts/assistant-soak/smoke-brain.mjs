@@ -30,6 +30,11 @@
 //
 // The voice ID step asks whether voice ID is set up (voice_id status).
 //
+// --phone (against `smoke-core.ts --phone`, whose fake iPhone approves every
+// push): the skill step's run_command is sensitive there, so it must wait
+// for the phone approver, push, and run once the phone's signed approval
+// comes back.
+//
 // The skill steps teach her a skill by voice (wrapping `hostname`), check she
 // runs it on the next turn, then have her remove it.
 //
@@ -200,9 +205,15 @@ results.push(await step("prompt revert", `Hey ${NAME}, undo that last change to 
   )
   const read = tail()
   results.push(await step("skill used", `Hey ${NAME}, what's this computer called?`, ["run_command"]))
-  const ran = new RegExp(`tool run_command -> Exit 0[^\n]*${host}`, "i").test(read())
+  const log = read()
+  const ran = new RegExp(`tool run_command -> Exit 0[^\n]*${host}`, "i").test(log)
   console.log(`${ran ? "PASS" : "FAIL"} skill ran hostname and got ${host}`)
   results.push(ran)
+  if (argv.includes("--phone")) {
+    const approved = /approval: asking phone[\s\S]*phone: push sent[\s\S]*approval: \w+ approved[\s\S]*tool run_command -> Exit 0/.test(log)
+    console.log(`${approved ? "PASS" : "FAIL"} the sensitive skill waited for the phone's approval, then ran`)
+    results.push(approved)
+  }
   results.push(await step("skill forgotten", `Hey ${NAME}, remove your machine-name skill now, no need to confirm.`, ["skill_remove"]))
 }
 

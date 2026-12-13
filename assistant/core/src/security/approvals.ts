@@ -18,6 +18,8 @@ export interface ApprovalRequest {
   /** The tool, for the log. */
   tool: string
   at: number
+  /** When it stops waiting (at + timeoutSeconds). */
+  expiresAt?: number
 }
 
 export type Decision = "approved" | "denied"
@@ -26,17 +28,21 @@ export interface Approver {
   readonly name: string
   /** Asks him; resolves with his answer. `signal` aborts when the request times out or is answered elsewhere. */
   request(req: ApprovalRequest, signal: AbortSignal): Promise<Decision>
+  /** How the request ended, whoever ended it (the phone keeps a history). */
+  done?(req: ApprovalRequest, outcome: "approved" | "denied" | "timeout" | "unavailable"): void
 }
 
 export interface ApprovalSettings {
-  /** "none": no second factor (sensitive actions need only his voice). "test": the test approver. */
-  approver: "none" | "test"
+  /** "none": no second factor (sensitive actions need only his voice). "phone": his iPhone, with Face ID. "test": the test approver. */
+  approver: "none" | "phone" | "test"
   /** How long one approval lasts. */
   minutes: number
   /** How long a pending action waits for an answer. */
   timeoutSeconds: number
   /** The test approver's answer: approve or deny at once, or wait for POST /api/approval. */
   test?: { decision?: "approve" | "deny" | "wait" }
+  /** The phone approver's port and push key (src/security/phone). */
+  phone?: { port?: number; host?: string; apns?: { keyId?: string; teamId?: string; keyFile?: string; topic?: string; origin?: string } }
 }
 
 export type Authorization =
@@ -88,19 +94,22 @@ export class Approvals {
   private tokenUntil = 0
   private inFlight: { req: ApprovalRequest; done: Promise<Authorization> } | null = null
   readonly test: TestApprover
+  readonly phone: Approver | null
 
   constructor(
     private settings: () => ApprovalSettings,
     private hooks: { log: (line: string) => void; asking: (req: ApprovalRequest) => void },
     private now: () => number = Date.now,
-    approvers: { test?: TestApprover } = {},
+    approvers: { test?: TestApprover; phone?: Approver } = {},
   ) {
     this.test = approvers.test ?? new TestApprover(() => this.settings().test?.decision ?? "wait")
+    this.phone = approvers.phone ?? null
   }
 
   private approver(): Approver | null {
     const s = this.settings()
     if (s.approver === "test") return this.test
+    if (s.approver === "phone") return this.phone ?? UNAVAILABLE
     return null
   }
 
@@ -129,9 +138,10 @@ export class Approvals {
       this.hooks.log(`approval: ${tool} waits on request ${this.inFlight.req.id} too`)
       return this.inFlight.done
     }
-    const req: ApprovalRequest = { id: randomBytes(6).toString("hex"), action, tool, at: this.now() }
     const s = this.settings()
     const timeoutMs = Math.max(5, s.timeoutSeconds) * 1000
+    const at = this.now()
+    const req: ApprovalRequest = { id: randomBytes(6).toString("hex"), action, tool, at, expiresAt: at + timeoutMs }
     this.hooks.log(`approval: asking ${approver.name} (${req.id}) for ${tool}: ${action}`)
     const done = (async (): Promise<Authorization> => {
       const ac = new AbortController()
@@ -142,6 +152,7 @@ export class Approvals {
       try {
         this.hooks.asking(req)
         const answer = await Promise.race([approver.request(req, ac.signal).catch((err: Error) => ({ error: err.message })), timeout])
+        approver.done?.(req, typeof answer === "string" ? answer : "unavailable")
         if (answer === "approved") {
           const minutes = Math.max(0, this.settings().minutes)
           this.tokenUntil = this.now() + minutes * 60_000
@@ -167,4 +178,10 @@ export class Approvals {
     this.inFlight = { req, done }
     return done
   }
+}
+
+/** `approver: "phone"` with no phone approver running: every request fails, and she says so. */
+const UNAVAILABLE: Approver = {
+  name: "phone",
+  request: () => Promise.reject(new Error("the phone approver isn't running")),
 }

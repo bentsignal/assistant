@@ -77,9 +77,12 @@ export const SETTINGS: Record<string, KeyDef> = {
   "security.voice.threshold": num(0, 0.95, "now", "How close to his voiceprint a turn must score to count as his (higher is stricter; each turn's score is in the log)."),
   "security.voice.unverified": { schema: { type: "enum", values: ["refuse", "ignore", "guest"] }, applies: "now", about: "Someone whose voice isn't his: refuse (one short line, nothing reaches you), ignore (silence), or guest (you talk, but nothing of his)." },
   "security.voice.learn": { schema: { type: "boolean" }, applies: "now", about: "Keep improving his voiceprint from his verified turns." },
-  "security.approval.approver": { schema: { type: "enum", values: ["none", "test"] }, applies: "now", about: "Who approves sensitive actions: none (his voice is enough) or test." },
+  "security.approval.approver": { schema: { type: "enum", values: ["none", "phone", "test"] }, applies: "now", about: "Who approves sensitive actions: none (his voice is enough), phone (his iPhone, with Face ID; pairing in Settings sets it), or test." },
   "security.approval.minutes": num(0, 1440, "now", "How long one approval lasts before sensitive actions ask again."),
   "security.approval.timeoutSeconds": num(10, 900, "now", "How long a sensitive action waits for his approval before it's cancelled."),
+  "security.approval.phone.port": num(1024, 65535, "now", "The port his iPhone reaches Core on (LAN and Tailscale); pair again after changing it.", true),
+  "security.approval.phone.apns.keyId": { schema: { type: "string", pattern: /^[A-Z0-9]{10}$/, nullable: true }, applies: "now", about: "His APNs key's id (the key file is ~/.assistant/apns/AuthKey_<id>.p8)." },
+  "security.approval.phone.apns.teamId": { schema: { type: "string", pattern: /^[A-Z0-9]{10}$/, nullable: true }, applies: "now", about: "His Apple developer team id, for APNs." },
   "security.sensitive": { schema: { type: "patterns" }, applies: "now", about: "What counts as sensitive: tool:<name>, skill:<name>, mcp:<server>[/<tool>], t3:remote (globs with *)." },
   "app.updates.trayBadge": { schema: { type: "boolean" }, applies: "app", about: "A quiet dot on the tray icon when an update is available." },
 }

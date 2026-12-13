@@ -1,4 +1,4 @@
-import { Approvals, type ApprovalRequest, type ApprovalSettings } from "./approvals.ts"
+import { Approvals, type ApprovalRequest, type ApprovalSettings, type Approver } from "./approvals.ts"
 import { tierOf, type Call, type PolicyContext, type Tier } from "./policy.ts"
 import { dropOutliers, Voiceprint, type VoiceSample } from "./voiceprint.ts"
 
@@ -37,7 +37,7 @@ export interface SecuritySettings {
 
 export const DEFAULT_SECURITY: SecuritySettings = {
   voice: { enabled: true, threshold: 0.3, unverified: "refuse", learn: true, shortMs: 1200, carrySeconds: 90 },
-  approval: { approver: "none", minutes: 30, timeoutSeconds: 120 },
+  approval: { approver: "none", minutes: 30, timeoutSeconds: 120, phone: { port: 7317 } },
   sensitive: ["skill:*mail*", "mcp:*mail*", "tool:ask_codex", "t3:remote"],
 }
 
@@ -75,6 +75,8 @@ export class Security {
   readonly approvals: Approvals
   private lastOwnerAt = 0
   private enrollment: Enrollment | null = null
+  /** One line on the phone's state for `status` (paired, push). */
+  phoneNote?: () => string
 
   constructor(
     voiceprintFile: string,
@@ -88,9 +90,10 @@ export class Security {
     },
     private policy: () => PolicyContext,
     private now: () => number = Date.now,
+    approvers: { phone?: Approver } = {},
   ) {
     this.print = new Voiceprint(voiceprintFile)
-    this.approvals = new Approvals(() => this.settings().approval, { log: hooks.log, asking: hooks.asking }, now)
+    this.approvals = new Approvals(() => this.settings().approval, { log: hooks.log, asking: hooks.asking }, now, approvers)
   }
 
   /** Whether turns are checked at all: on, and a voiceprint to check against. */
@@ -239,9 +242,12 @@ export class Security {
       : info
         ? `She knows Shawn's voice (${info.enrolled} enrollment samples, ${info.learned} learned since, model ${info.model}); every turn is checked (threshold ${s.voice.threshold}). Someone else gets: ${describeUnverified(s.voice.unverified)}.`
         : `She doesn't know Shawn's voice yet, so nobody's voice is checked. "Learn my voice" (voice_id learn) sets it up.`
-    const phone = this.approvals.configured
-      ? `Sensitive actions also need an approval on his phone (${s.approval.approver} approver); one approval lasts ${s.approval.minutes} min.`
-      : "No phone approver is set up yet, so sensitive actions need only his voice."
+    const phone =
+      s.approval.approver === "phone"
+        ? `Sensitive actions also need his approval on his iPhone (Face ID); one approval lasts ${s.approval.minutes} min.${this.phoneNote ? ` ${this.phoneNote()}` : ""}`
+        : this.approvals.configured
+          ? `Sensitive actions also need an approval (${s.approval.approver} approver); one approval lasts ${s.approval.minutes} min.`
+          : "No phone approver is set up, so sensitive actions need only his voice. Pairing his iPhone in Settings (Phone) sets one up."
     return `${voice} ${phone}${this.enrolling ? " Enrollment is listening now." : ""}`
   }
 }

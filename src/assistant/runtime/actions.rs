@@ -111,6 +111,9 @@ impl Controller {
                 card_id,
                 volume: None,
             }),
+            UiAction::PairPhone => self.tell_core(AppEvent::ui("phone_pair")),
+            UiAction::CancelPairing => self.tell_core(AppEvent::ui("phone_cancel")),
+            UiAction::UnpairPhone => self.tell_core(AppEvent::ui("phone_unpair")),
             UiAction::Quit => return true,
         }
         false

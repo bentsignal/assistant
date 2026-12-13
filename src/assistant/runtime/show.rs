@@ -318,6 +318,7 @@ impl Controller {
                 })
                 .collect(),
             updates: updates_view(&self.updates.snapshot(), update::can_apply()),
+            phone: self.phone.clone(),
         }
     }
 

@@ -368,6 +368,8 @@ struct Controller {
     traced_tray: Option<TrayState>,
     watched: Instant,
     updates: super::update::Updater,
+    /// Settings › Phone, as Core last said.
+    phone: crate::rune_ui::assistant::PhoneView,
     /// This version was just switched to and hasn't yet confirmed it starts
     /// cleanly (`update::apply::confirm`).
     unconfirmed: bool,
@@ -501,6 +503,7 @@ impl Controller {
             traced_tray: None,
             watched: Instant::now(),
             updates,
+            phone: Default::default(),
             unconfirmed,
             voice_updates: voice_update::VoiceUpdates::new(),
         };
@@ -909,6 +912,22 @@ impl Controller {
                     audio.set_voice(voice.clone());
                 }
                 self.config.voice = voice;
+                self.publish(true);
+            }
+            CoreCommand::Phone {
+                state,
+                qr,
+                device,
+                push,
+                error,
+            } => {
+                self.phone = crate::rune_ui::assistant::PhoneView {
+                    state,
+                    qr,
+                    device,
+                    push: push.unwrap_or(false),
+                    error,
+                };
                 self.publish(true);
             }
             CoreCommand::Listening { on: false } => self.set_listening(false, "core"),

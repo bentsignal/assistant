@@ -40,6 +40,10 @@ pub(crate) enum UiAction {
     CheckForUpdates,
     /// Download, verify, and switch to the offered release.
     InstallUpdate,
+    /// Settings › Phone: show a pairing QR, stop showing it, forget the phone.
+    PairPhone,
+    CancelPairing,
+    UnpairPhone,
     /// The card's close button: the card it showed.
     CardClosed(Option<String>),
     Quit,
@@ -145,6 +149,30 @@ pub(crate) struct SettingsView {
     pub(crate) stop_hotkey_note: Option<String>,
     pub(crate) recent: Vec<Recent>,
     pub(crate) updates: UpdatesView,
+    pub(crate) phone: PhoneView,
+}
+
+/// Settings › Phone's state, as Core sends it (`{"cmd":"phone"}`).
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PhoneState {
+    #[default]
+    Unpaired,
+    Pairing,
+    Paired,
+}
+
+/// Settings › Phone: his iPhone approves sensitive actions (Core's phone approver).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PhoneView {
+    pub(crate) state: PhoneState,
+    /// The pairing QR's text, while it shows.
+    pub(crate) qr: Option<String>,
+    /// The paired phone's name.
+    pub(crate) device: Option<String>,
+    /// Whether pushes can reach it (an APNs key is set up and it allowed notifications).
+    pub(crate) push: bool,
+    pub(crate) error: Option<String>,
 }
 
 impl Default for SettingsView {
@@ -174,6 +202,7 @@ impl Default for SettingsView {
             stop_hotkey_note: None,
             recent: Vec::new(),
             updates: UpdatesView::default(),
+            phone: PhoneView::default(),
         }
     }
 }

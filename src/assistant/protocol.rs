@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use crate::rune_ui::assistant::PhoneState;
+
 /// What Core asks of the app.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -64,6 +66,21 @@ pub(crate) enum CoreCommand {
     /// `assistant listen on`) turns it back on, since she can't hear him.
     Listening {
         on: bool,
+    },
+    /// Settings › Phone (docs/assistant-security.md, "The phone approver"):
+    /// no phone, a pairing QR showing (its text, until when), or a paired
+    /// phone (its name, and whether pushes can reach it). `error`: pairing
+    /// couldn't start.
+    Phone {
+        state: PhoneState,
+        #[serde(default)]
+        qr: Option<String>,
+        #[serde(default)]
+        device: Option<String>,
+        #[serde(default)]
+        push: Option<bool>,
+        #[serde(default)]
+        error: Option<String>,
     },
     /// Shawn asked her about updates (Core's `update_*` tools): the app runs
     /// its own updater, the same one as Settings › Updates, and answers with
@@ -268,6 +285,18 @@ mod tests {
         assert_eq!(
             parse(r#"{"cmd":"stop_speaking"}"#),
             Some(CoreCommand::StopSpeaking)
+        );
+        assert_eq!(
+            parse(
+                r#"{"cmd":"phone","state":"pairing","qr":"assistant-approver://pair?p=x","expiresAt":1}"#
+            ),
+            Some(CoreCommand::Phone {
+                state: PhoneState::Pairing,
+                qr: Some("assistant-approver://pair?p=x".into()),
+                device: None,
+                push: None,
+                error: None,
+            })
         );
         assert_eq!(
             parse(r#"{"cmd":"error","what":"brain","message":"timed out"}"#),

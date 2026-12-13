@@ -257,6 +257,14 @@ line_icon!(
     ]
 );
 line_icon!(
+    PHONE,
+    "hex-row-phone",
+    [
+        "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z",
+        "M12 18h.01",
+    ]
+);
+line_icon!(
     PILL,
     "hex-row-pill",
     ["M8 7h8a5 5 0 0 1 0 10H8A5 5 0 0 1 8 7z", "M9 12h.01",]

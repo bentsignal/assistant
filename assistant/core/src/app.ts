@@ -12,7 +12,8 @@ export type HudState = "idle" | "listening" | "thinking" | "speaking" | "working
 /** `failed`: the voice service couldn't synthesize it (the App plays its own error chime). */
 export type PlaybackState = "started" | "finished" | "interrupted" | "failed"
 export type ChimeKind = "notify" | "listening" | "done" | "error"
-export type UiAction = "stop_talking" | "mute" | "unmute" | "settings_changed" | "card_closed"
+/** `phone_pair` / `phone_unpair` / `phone_cancel`: Settings › Phone (docs/assistant-security.md, "The phone approver"). */
+export type UiAction = "stop_talking" | "mute" | "unmute" | "settings_changed" | "card_closed" | "phone_pair" | "phone_unpair" | "phone_cancel"
 
 export type AppEvent =
   | { type: "ready"; mic?: string; engine?: string; volume?: number }
@@ -45,6 +46,12 @@ export type CoreCommand =
    * from the next `speak`; null clears it (each persona's own voice again).
    */
   | { cmd: "voice"; voice: string | null }
+  /**
+   * Settings › Phone: unpaired; pairing (the QR's text, until when); or
+   * paired (the phone's name, and whether pushes can reach it). Sent on
+   * `ready` and whenever it changes.
+   */
+  | { cmd: "phone"; state: "unpaired" | "pairing" | "paired"; qr?: string; expiresAt?: number; device?: string; pairedAt?: string; push?: boolean; error?: string }
   /** Shawn asked her to stop listening: the App turns Listening off (only the tray turns it back on). */
   | { cmd: "listening"; on: false }
   /** Updates by voice: the App runs its own updater (Settings › Updates' check and install) and answers with an `update` event. */

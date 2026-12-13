@@ -43,6 +43,8 @@ pub(crate) struct AssistantUi {
     volume_drag: Option<f32>,
     /// The personality editor, while it's open.
     prompt: Option<PromptEditor>,
+    /// Settings › Phone's pairing QR, drawn from its text.
+    qr: Option<(String, rune::Pixels)>,
     actions: Actions,
 }
 
@@ -78,6 +80,7 @@ impl AssistantUi {
             open: None,
             volume_drag: None,
             prompt: None,
+            qr: None,
             actions: Some(actions),
         }
     }
@@ -90,6 +93,7 @@ impl AssistantUi {
             open: None,
             volume_drag: None,
             prompt: None,
+            qr: None,
             actions: None,
         }
     }
@@ -114,6 +118,13 @@ impl AssistantUi {
             || (!editing && view.personas != self.view.personas)
         {
             self.phrases = phrase_fields(&view.personas);
+        }
+        match &view.phone.qr {
+            Some(text) if self.qr.as_ref().is_none_or(|(shown, _)| shown != text) => {
+                self.qr = qr_pixels(text).map(|pixels| (text.clone(), pixels));
+            }
+            None => self.qr = None,
+            _ => {}
         }
         self.view = view;
     }
@@ -333,6 +344,12 @@ pub(crate) fn fixture_view() -> SettingsView {
             line: "Up to date \u{00b7} checked 2 min ago".into(),
             ..super::UpdatesView::default()
         },
+        phone: super::PhoneView {
+            state: super::PhoneState::Paired,
+            device: Some("Shawn's iPhone".into()),
+            push: true,
+            ..super::PhoneView::default()
+        },
     }
 }
 
@@ -450,6 +467,7 @@ pub(crate) fn view(ui: &AssistantUi, cx: &mut Cx<AssistantUi>) -> El {
             "General",
             vec![login_row(ui, p), personality_row(ui, p), hotkey_row(ui, p)],
         ))
+        .child(section(p, "phone", "Phone", phone_rows(ui, p)))
         .child(section(p, "updates", "Updates", update_rows(ui, p)))
         .children(personality_editor(ui, p))
         .children(recent(ui, p))
@@ -1247,6 +1265,104 @@ fn update_rows(ui: &AssistantUi, p: Paint) -> Vec<El> {
     rows
 }
 
+/// The pixels of a QR code for `text`: black modules on white with the
+/// four-module quiet zone, `MODULE` pixels each, so it stays sharp.
+fn qr_pixels(text: &str) -> Option<rune::Pixels> {
+    const MODULE: usize = 8;
+    const QUIET: usize = 4;
+    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M).ok()?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let side = (width + 2 * QUIET) * MODULE;
+    let mut rgba = vec![255u8; side * side * 4];
+    for (index, color) in colors.iter().enumerate() {
+        if *color != qrcode::Color::Dark {
+            continue;
+        }
+        let (x, y) = (
+            (index % width + QUIET) * MODULE,
+            (index / width + QUIET) * MODULE,
+        );
+        for row in y..y + MODULE {
+            for col in x..x + MODULE {
+                let at = (row * side + col) * 4;
+                rgba[at..at + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+    }
+    let pixels = rune::Pixels::new();
+    pixels.set(side as u32, side as u32, rgba);
+    Some(pixels)
+}
+
+/// Settings › Phone: pair his iPhone (a QR it scans), or the phone that's
+/// paired and Unpair. His iPhone then approves sensitive actions with Face ID.
+fn phone_rows(ui: &AssistantUi, p: Paint) -> Vec<El> {
+    use super::PhoneState;
+    let phone = &ui.view.phone;
+    let button = |label: &str, key: &str, action: UiAction| {
+        Button::new(label.to_string())
+            .variant(ButtonVariant::Neutral)
+            .on_press_tx(move |ui: &mut AssistantUi, _: &mut Tx| ui.act(action.clone()))
+            .build_push(p.k)
+            .key(key.to_string())
+    };
+    let (title, line, color, control) = match phone.state {
+        PhoneState::Unpaired => (
+            "iPhone approval".to_string(),
+            phone
+                .error
+                .clone()
+                .unwrap_or_else(|| "Approve sensitive actions on your iPhone with Face ID.".into()),
+            if phone.error.is_some() {
+                p.danger()
+            } else {
+                p.muted()
+            },
+            button("Pair iPhone", "phone-pair", UiAction::PairPhone),
+        ),
+        PhoneState::Pairing => (
+            "Scan with the Assistant app".to_string(),
+            "Or with the iPhone's camera. The code works for five minutes.".into(),
+            p.muted(),
+            button("Cancel", "phone-cancel", UiAction::CancelPairing),
+        ),
+        PhoneState::Paired => (
+            format!(
+                "Paired with {}",
+                phone.device.as_deref().unwrap_or("your iPhone")
+            ),
+            if phone.push {
+                "Sensitive actions wait for your OK on it.".into()
+            } else {
+                "Sensitive actions wait for your OK on it; open the app to see them (no notifications yet).".into()
+            },
+            p.muted(),
+            button("Unpair", "phone-unpair", UiAction::UnpairPhone),
+        ),
+    };
+    let mut rows = vec![icon_described_row(
+        p,
+        "phone-row",
+        &icons::PHONE,
+        &title,
+        Some((line, color)),
+        control,
+    )];
+    if let (PhoneState::Pairing, Some((_, pixels))) = (phone.state, &ui.qr) {
+        rows.push(
+            row().key("phone-qr").w_full().center().py(12.0).child(
+                el().key("qr")
+                    .size(232.0, 232.0)
+                    .radius(p.k.radius.md)
+                    .pixels(pixels)
+                    .label("Pairing code for the Assistant app"),
+            ),
+        );
+    }
+    rows
+}
+
 fn footer(ui: &AssistantUi, p: Paint) -> El {
     row()
         .key("footer")
@@ -1300,5 +1416,32 @@ mod tests {
         ui.set_view(view.clone());
         assert_eq!(ui.phrases.len(), view.personas.len());
         assert_eq!(ui.names.len(), view.personas.len());
+    }
+
+    #[test]
+    fn a_pairing_view_draws_its_qr_and_drops_it_once_paired() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut ui = AssistantUi::live(tx);
+        let mut view = SettingsView::default();
+        // About the size Core's QR text is: three addresses, a code, a secret.
+        let text = format!("assistant-approver://pair?p={}", "A".repeat(320));
+        view.phone = super::super::PhoneView {
+            state: super::super::PhoneState::Pairing,
+            qr: Some(text.clone()),
+            ..Default::default()
+        };
+        ui.set_view(view.clone());
+        let (shown, pixels) = ui.qr.as_ref().expect("a QR");
+        assert_eq!(shown, &text);
+        let (w, h) = pixels.size();
+        assert_eq!(w, h);
+        assert_eq!(w % 8, 0);
+        view.phone = super::super::PhoneView {
+            state: super::super::PhoneState::Paired,
+            device: Some("iPhone".into()),
+            ..Default::default()
+        };
+        ui.set_view(view);
+        assert!(ui.qr.is_none());
     }
 }

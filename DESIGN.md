@@ -161,7 +161,7 @@ app → core:
 {"type":"speech_cancel","t":0,"reason":"…"}
 {"type":"barge_in","speak_id":"s12"}
 {"type":"playback","speak_id":"s12","state":"started|finished|interrupted|failed"}
-{"type":"ui","action":"stop_talking|mute|unmute|settings_changed|card_closed","card_id"?:"c3","volume"?:0.7}
+{"type":"ui","action":"stop_talking|mute|unmute|settings_changed|card_closed|phone_pair|phone_cancel|phone_unpair","card_id"?:"c3","volume"?:0.7}
 ```
 
 core → app:
@@ -178,6 +178,7 @@ core → app:
 {"cmd":"error","what":"brain|brain_timeout|speech","message":"…"}
 {"cmd":"name","name":"Nova"}
 {"cmd":"voice","voice":"eli"}            (or null: each persona's own voice again)
+{"cmd":"phone","state":"unpaired|pairing|paired","qr"?:"assistant-approver://pair?p=…","device"?:"Shawn's iPhone","push"?:true,"error"?:"…"}
 ```
 
 **Nothing is ever left hanging** (v2's live test failed this way: an engine
@@ -340,8 +341,10 @@ She has his mail and his machines, so Core checks every turn's voice
 against his voiceprint ("learn my voice" enrolls him) and checks every tool
 call, hers and her MCP servers' alike: open tools for anyone, the rest for
 his voice, and sensitive ones (mail, accounts, other machines, computer
-use; configurable) also need a fresh approval once a phone approver is set
-up. Someone else gets one short line and nothing reaches the brain (by
+use; configurable) also need a fresh approval on his iPhone once it's
+paired (Settings › Phone): a native app (`assistant/ios`) that Core wakes
+through APNs and that answers Core directly over his LAN or Tailscale, with
+a Face ID-gated Secure Enclave signature. Someone else gets one short line and nothing reaches the brain (by
 default). Enforced in Core, never in the prompt:
 [`docs/assistant-security.md`](docs/assistant-security.md).
 

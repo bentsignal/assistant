@@ -17,6 +17,8 @@ import { AppMouth, type AppEvent, type AppLink, type ChimeKind, type CoreCommand
 import { createBrain, type Brain, type TurnResult } from "./brain/index.ts"
 import { continues, joinTurns, resumeNote, type Resumable } from "./turns.ts"
 import { Security, type Trust, type VoiceSample } from "./security/index.ts"
+import { PhoneApprover, type PhoneState } from "./security/phone/index.ts"
+import { ensureRule } from "./security/phone/firewall.ts"
 import { backLine, failedLine, rolledBackLine, UPDATE_TIMEOUT_MS, type UpdateAction, type UpdateReply } from "./updates.ts"
 
 export type Status = HudState
@@ -249,6 +251,8 @@ export class Assistant {
   private heldResults: { tool: string; result: string; for?: string }[] = []
   /** Who's talking, and what they may do (src/security). */
   readonly security: Security
+  /** His iPhone, the second factor (src/security/phone). */
+  readonly phone: PhoneApprover
   /** The trust of the last turn sent to the brain (tool calls outside a turn use it). */
   private lastTrust: Trust = "owner"
   private refusedAt = 0
@@ -279,14 +283,37 @@ export class Assistant {
       this.brainDirty = true
       this.log("skills changed; brain restarts before the next turn")
     })
+    this.phone = new PhoneApprover({
+      file: paths.phone,
+      apnsDir: paths.apnsDir,
+      settings: () => ({ port: 7317, ...this.config.security.approval.phone }),
+      name: () => this.name,
+      minutes: () => this.config.security.approval.minutes,
+      firewall: (port) => ensureRule(port, (l) => this.log(l)),
+      hooks: {
+        log: (l) => this.log(l),
+        changed: (s) => this.sendPhone(s),
+        paired: () => {
+          // Paired at the PC: his phone is the second factor from now on.
+          if (this.config.security.approval.approver !== "phone") {
+            this.config = saveConfigPatch({ security: { approval: { approver: "phone" } } })
+            this.log("phone: approver is now phone")
+          }
+          this.security.approvals.revoke("a new phone")
+        },
+        unpairedByPhone: () => this.security.approvals.revoke("the phone unpaired"),
+      },
+    })
     this.security = new Security(
       paths.voiceprint,
       () => this.config.security,
       {
         log: (l) => this.log(l),
         asking: () => {
-          const t = this.config.security.approval.test?.decision
-          if (this.config.security.approval.approver === "test" && (t === "approve" || t === "deny")) return
+          const a = this.config.security.approval
+          const t = a.test?.decision
+          if (a.approver === "test" && (t === "approve" || t === "deny")) return
+          if (a.approver === "phone" && !this.phone.device) return // refused at once: she says why
           this.say("Approve it on your phone.")
         },
         enrollEnded: (learned) => {
@@ -298,7 +325,14 @@ export class Assistant {
         skillFor: (program) => this.skills.allowing(program) ?? null,
         skill: (name) => this.skills.get(name) ?? null,
       }),
+      Date.now,
+      { phone: this.phone },
     )
+    this.security.phoneNote = () => {
+      const v = this.phone.view()
+      if (v.state !== "paired") return "But no iPhone is paired, so sensitive actions are refused until he pairs one in Settings (Phone) or sets the approver to none at the PC."
+      return v.push ? `Paired with ${v.device}.` : `Paired with ${v.device}, but pushes can't reach it (${this.phone.device?.apnsToken ? "no APNs key set up" : "notifications are off on the phone"}), so he has to open the app to see a request.`
+    }
     this.mcp = new McpStore(paths.mcp)
     this.mcp.check()
     this.mcp.onChange(() => {
@@ -370,6 +404,7 @@ export class Assistant {
         if (typeof ev.volume === "number") this.adoptVolume(ev.volume)
         this.syncHud(true)
         this.syncBadge(true)
+        this.sendPhone(this.phone.view())
         break
       case "speech_start":
         this.speechStarted(this.appTime(ev.t))
@@ -516,7 +551,23 @@ export class Assistant {
       case "card_closed":
         for (const c of this.cards) if (c.open && (!ev.card_id || c.id === ev.card_id)) c.open = false
         break
+      case "phone_pair":
+        this.phone.startPairing().catch((err: Error) => this.sendPhone({ ...this.phone.view(), error: `Couldn't open port ${this.config.security.approval.phone?.port ?? 7317}: ${err.message}` }))
+        break
+      case "phone_cancel":
+        this.phone.cancelPairing()
+        break
+      case "phone_unpair":
+        // At the PC: forget the phone and go back to his voice alone.
+        this.phone.unpair("Settings")
+        if (this.config.security.approval.approver === "phone") this.config = saveConfigPatch({ security: { approval: { approver: "none" } } })
+        this.security.approvals.revoke("phone unpaired")
+        break
     }
+  }
+
+  private sendPhone(s: PhoneState & { error?: string }) {
+    this.link.send({ cmd: "phone", ...s })
   }
 
   /** App timestamps are epoch ms; anything else is ignored in favour of our own clock. */
@@ -1954,6 +2005,7 @@ ${trust === "guest" ? `${GUEST_NOTE}
   }
 
   async close() {
+    this.phone.close()
     this.watcher.stop()
     this.prompt.unwatch()
     this.jobs.shutdown()
