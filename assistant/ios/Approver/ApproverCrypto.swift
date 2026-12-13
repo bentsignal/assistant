@@ -92,9 +92,9 @@ enum Base64URL {
 protocol ApprovalSigner: Sendable {
     /// X9.63 (`0x04 || X || Y`, 65 bytes).
     var publicKeyX963: Data { get }
-    /// An ECDSA P-256 / SHA-256 signature over `message`, DER.
-    /// `reason` is what Face ID shows.
-    func sign(_ message: Data, reason: String) async throws -> Data
+    /// An ECDSA P-256 / SHA-256 signature over `message`, DER. `session` is
+    /// the context Face ID evaluated when the app was unlocked (AppLock).
+    func sign(_ message: Data, session: AuthSession?) async throws -> Data
 }
 
 struct SoftwareSigner: ApprovalSigner {
@@ -106,13 +106,16 @@ struct SoftwareSigner: ApprovalSigner {
 
     var publicKeyX963: Data { key.publicKey.x963Representation }
 
-    func sign(_ message: Data, reason: String) async throws -> Data {
+    func sign(_ message: Data, session: AuthSession?) async throws -> Data {
         try key.signature(for: message).derRepresentation
     }
 }
 
 /// The app's key in the Secure Enclave: usable only after Face ID, and void
 /// once a new face is enrolled (`biometryCurrentSet`); then he pairs again.
+/// Each signature uses the context Face ID evaluated when he unlocked the
+/// app, so it doesn't ask again; once AppLock invalidates that context the
+/// key needs Face ID again.
 struct EnclaveSigner: ApprovalSigner {
     /// The key's `dataRepresentation`: an opaque handle only this phone's
     /// Secure Enclave can use.
@@ -137,14 +140,11 @@ struct EnclaveSigner: ApprovalSigner {
         return EnclaveSigner(keyData: key.dataRepresentation, publicKeyX963: key.publicKey.x963Representation)
     }
 
-    func sign(_ message: Data, reason: String) async throws -> Data {
-        let context = LAContext()
-        context.localizedReason = reason
-        context.localizedCancelTitle = "Cancel"
-        try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
-        // Already evaluated, so this doesn't ask again. (A nonisolated async
-        // func: this runs off the main thread.)
-        let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, authenticationContext: context)
+    func sign(_ message: Data, session: AuthSession?) async throws -> Data {
+        // A nonisolated async func: this runs off the main thread. Without an
+        // evaluated context (it shouldn't happen) the key asks for Face ID
+        // itself.
+        let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: keyData, authenticationContext: session?.context)
         return try key.signature(for: message).derRepresentation
     }
 }

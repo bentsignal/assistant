@@ -89,7 +89,7 @@ final class ApproverCryptoTests: XCTestCase {
         XCTAssertEqual(signer.publicKeyX963.count, 65)
         XCTAssertEqual(signer.publicKeyX963.first, 4)
         let message = ApproverCrypto.approvalMessage(core: "c", device: "d", rid: "r", nonce: "n", expiresAt: 1, action: "a")
-        let der = try await signer.sign(message, reason: "test")
+        let der = try await signer.sign(message, session: nil)
         let publicKey = try P256.Signing.PublicKey(x963Representation: signer.publicKeyX963)
         XCTAssertTrue(try publicKey.isValidSignature(P256.Signing.ECDSASignature(derRepresentation: der), for: message))
     }

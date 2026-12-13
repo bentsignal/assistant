@@ -173,8 +173,9 @@ home or Tailscale away. No web page, no server of ours, no paid API.
 2. Core sends a push through APNs with his developer account's key. The
    push says only "Vera needs your OK." and the request id: what she wants
    to do never goes through Apple.
-3. He opens it. The app fetches the request from Core (sealed, below) and
-   shows what would run, with **Approve** and **Deny**.
+3. He opens it. Face ID unlocks the app (below), then it fetches the
+   request from Core (sealed, below) and shows what would run, with
+   **Approve** and **Deny**.
 4. **Approve** signs the request with the app's Secure Enclave key, which
    needs Face ID to use (`biometryCurrentSet`: a new face enrolled on the
    phone voids the key, and he pairs again). Core checks the signature
@@ -184,9 +185,24 @@ home or Tailscale away. No web page, no server of ours, no paid API.
    action waits out `timeoutSeconds`, then she says it didn't run. Nothing
    else can approve; there is no fallback.
 
+**The app lock.** Face ID opens the app; while it's open, approving is a
+tap. Unlocking evaluates one `LAContext` with Face ID (biometry only, no
+passcode fallback), and every signature passes that context to the key
+(`authenticationContext`, i.e. `kSecUseAuthenticationContext`), so the key,
+whose access control is unchanged, signs without asking again. The app
+locks, invalidating the context, when it resigns active or goes to the
+background (Face ID's own sheet excepted), when the phone locks, and after
+30 minutes in front with no touch. Locked, it shows only the lock screen
+(the app switcher's snapshot too) and drops the requests and history it
+held; unlocking fetches them again. Coming back to the front asks for Face
+ID by itself, so a notification opens to Face ID, then the request. The
+trade: in the minutes it's unlocked and in front, a tap approves, so
+whoever holds his phone open in the app could approve. The signatures,
+and so Core, are the same as before.
+
 **Why it holds.** Reaching Core's phone port isn't enough: every body is
 sealed with the pairing secret, and an approval also needs his face on his
-phone. The signature covers the action's text (hashed), the request id, its
+phone (to unlock the app). The signature covers the action's text (hashed), the request id, its
 nonce, the phone, Core, and the expiry, so it can't be replayed, moved to
 another request, or used for anything but what the app showed him. The
 brain sees none of it. Plain HTTP is fine because of the sealing: no

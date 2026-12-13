@@ -3,6 +3,7 @@ import CryptoKit
 import LocalAuthentication
 import Observation
 import os
+import SwiftUI
 import UIKit
 import UserNotifications
 
@@ -32,6 +33,9 @@ final class AppModel {
     /// `unpair` didn't reach Core: he decides whether to forget anyway.
     var unpairUnreached = false
 
+    /// Face ID opens the app; while it's open, approving is a tap.
+    let lock: AppLock
+
     /// The device token iOS gave this launch, hex.
     private var apnsToken: String?
     private var tokenFailed = false
@@ -45,8 +49,29 @@ final class AppModel {
         #endif
     }
 
-    init() {
-        pairing = PairingStore.load()
+    init(lock: AppLock = AppLock(), pairing: Pairing? = PairingStore.load()) {
+        self.lock = lock
+        self.pairing = pairing
+        lock.onUnlock = { [weak self] in Task { await self?.sync() } }
+        lock.onLock = { [weak self] in self?.dropShown() }
+    }
+
+    /// Paired and locked: only the lock screen shows.
+    var isLocked: Bool { pairing != nil && !lock.isUnlocked }
+
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        lock.scenePhaseChanged(phase, canPrompt: pairing != nil)
+        if phase == .active, lock.isUnlocked { Task { await sync() } }
+    }
+
+    /// Locked: nothing it showed stays in memory (the next unlock fetches it
+    /// again). A request a notification opened stays the focus.
+    private func dropShown() {
+        pending = []
+        history = []
+        status = nil
+        showScanner = false
+        unpairUnreached = false
     }
 
     var herName: String { pairing?.name ?? "Vera" }
@@ -133,7 +158,8 @@ final class AppModel {
             pending = []
             history = []
             isPairing = false
-            await sync()
+            // A new key: Face ID opens the app from now on.
+            if lock.isUnlocked { await sync() } else { await lock.unlock() }
         } catch {
             log.error("pair: \(String(describing: error), privacy: .public)")
             status = Status(text: Self.describe(error), isError: true)
@@ -167,6 +193,8 @@ final class AppModel {
     }
 
     func forget() {
+        // The next pairing ends with Face ID.
+        lock.lock()
         PairingStore.clear()
         pairing = nil
         pending = []
@@ -179,7 +207,7 @@ final class AppModel {
     // MARK: - Requests
 
     func sync() async {
-        guard let paired = pairing, !syncing, !isPairing else { return }
+        guard let paired = pairing, lock.isUnlocked, !syncing, !isPairing else { return }
         syncing = true
         defer { syncing = false }
         let newToken = apnsToken.flatMap { $0 != paired.apnsToken ? $0 : nil }
@@ -198,7 +226,7 @@ final class AppModel {
     }
 
     func approve(_ request: PendingRequest) async {
-        guard let paired = pairing, !answering.contains(request.rid) else { return }
+        guard let paired = pairing, lock.isUnlocked, !answering.contains(request.rid) else { return }
         answering.insert(request.rid)
         defer { answering.remove(request.rid) }
         do {
@@ -211,7 +239,8 @@ final class AppModel {
                 expiresAt: request.expiresAt,
                 action: request.action
             )
-            let signature = try await signer.sign(message, reason: "Approve: \(Self.short(request.action))")
+            // The context Face ID evaluated at unlock: no new prompt.
+            let signature = try await signer.sign(message, session: lock.session)
             let body = AnswerRequest(
                 ts: Clock.nowMs(),
                 n: ApproverCrypto.requestNonce(),
@@ -221,7 +250,9 @@ final class AppModel {
             )
             let (reply, _) = try await send("answer", body, paired)
             pending.removeAll { $0.rid == request.rid }
-            if let until = reply.until {
+            if !lock.isUnlocked {
+                status = nil
+            } else if let until = reply.until {
                 let time = Date(timeIntervalSince1970: TimeInterval(until) / 1000).formatted(date: .omitted, time: .shortened)
                 status = Status(text: "Approved until \(time).", isError: false)
             } else {
@@ -230,6 +261,8 @@ final class AppModel {
         } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
             return
         } catch {
+            // Locked while signing: the context was invalidated on purpose.
+            if !lock.isUnlocked { return }
             fail(error)
         }
         if focusRid == request.rid { focusRid = nil }
@@ -237,7 +270,7 @@ final class AppModel {
     }
 
     func deny(_ request: PendingRequest) async {
-        guard let paired = pairing, !answering.contains(request.rid) else { return }
+        guard let paired = pairing, lock.isUnlocked, !answering.contains(request.rid) else { return }
         answering.insert(request.rid)
         defer { answering.remove(request.rid) }
         do {
@@ -276,6 +309,7 @@ final class AppModel {
         tokenFailed = true
     }
 
+    /// Locked, the request shows once Face ID unlocks the app.
     func openedFromPush(core: String?, rid: String?) async {
         guard let pairing, core == nil || core == pairing.core else { return }
         focusRid = rid
@@ -339,10 +373,6 @@ final class AppModel {
     static func winnerFirst(_ urls: [String], _ winner: String) -> [String] {
         guard urls.contains(winner) else { return urls }
         return [winner] + urls.filter { $0 != winner }
-    }
-
-    private static func short(_ action: String) -> String {
-        action.count > 120 ? String(action.prefix(117)) + "…" : action
     }
 
     static func describe(_ error: Error) -> String {

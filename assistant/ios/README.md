@@ -3,7 +3,9 @@
 Shawn's iPhone approves Vera's sensitive actions with Face ID. Core asks
 (a push through APNs, then the app fetches the request straight from the
 PC over the LAN or Tailscale); **Approve** signs it with a Secure Enclave
-key that needs Face ID, **Deny** cancels it. The design and the wire
+key that needs Face ID, **Deny** cancels it. Face ID opens the app, and
+while it's open approving is a tap; it locks again when it leaves the
+front, when the phone locks, or after 30 minutes untouched. The design and the wire
 protocol are in [`docs/assistant-security.md`](../../docs/assistant-security.md)
 ("The phone approver", "The protocol (v1)"); Core's side is
 `assistant/core/src/security/phone/`.
@@ -17,7 +19,9 @@ SwiftUI, iOS 18+, Swift 6, no packages. Bundle id
   the QR at once (4 s timeout); the first that answers wins and is tried
   first next time.
 - `Approver/AppModel.swift`: pairing, sync, answers, push.
-- `ApproverTests/`: Core's test vectors.
+- `Approver/AppLock.swift`: the lock: one Face ID `LAContext` per unlock,
+  handed to every signature, invalidated when it locks.
+- `ApproverTests/`: Core's test vectors, and the lock.
 - `Approver/Assets.xcassets/AppIcon.appiconset`: Vera's mark (the tray's),
   in light, dark and tinted. Drawn by `python scripts/assistant-icon.py`;
   don't edit the PNGs by hand.
@@ -32,7 +36,13 @@ xcodebuild test -project assistant/ios/Approver.xcodeproj -scheme Approver \
 ```
 
 The simulator has no Secure Enclave or Face ID, so there the app uses a
-software key and approves without asking. Pair it by opening a pairing link:
+software key and opens without asking (unless Face ID is enrolled in the
+simulator's Features menu).
+
+The build number (`CFBundleVersion`) is the commit count (`git rev-list
+--count HEAD`), set by the target's "Build number" script phase, so
+`xcrun devicectl device info apps --device <phone>` says which commit an
+install is. Pair it by opening a pairing link:
 `xcrun simctl openurl booted 'assistant-approver://pair?p=…'`.
 
 ## Install on the iPhone

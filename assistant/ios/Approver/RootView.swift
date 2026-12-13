@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @Bindable var model: AppModel
@@ -10,24 +11,32 @@ struct RootView: View {
             if model.pairing == nil {
                 UnpairedView(model: model)
                     .transition(.opacity)
+            } else if model.isLocked {
+                // Nothing else shows (the app switcher's snapshot included).
+                LockedView(model: model)
             } else {
                 PairedView(model: model)
                     .transition(.opacity)
             }
         }
+        .background(TouchTracker { model.lock.touched() })
         .animation(Theme.fade, value: model.pairing == nil)
         .preferredColorScheme(.dark)
         .tint(Theme.textBase)
         .onOpenURL { model.open($0) }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active { Task { await model.sync() } }
+            model.scenePhaseChanged(phase)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+            // The phone is locking.
+            model.lock.lock()
         }
         .fullScreenCover(isPresented: $model.showScanner) {
             ScannerView(onFound: { model.scanned($0) }, onCancel: { model.showScanner = false })
         }
         .alert(
             "Pair again?",
-            isPresented: Binding(get: { model.replacePairingURL != nil }, set: { if !$0 { model.replacePairingURL = nil } })
+            isPresented: Binding(get: { model.replacePairingURL != nil && !model.isLocked }, set: { if !$0 { model.replacePairingURL = nil } })
         ) {
             Button("Pair") { model.confirmReplacePairing() }
             Button("Cancel", role: .cancel) { model.replacePairingURL = nil }
@@ -80,6 +89,96 @@ private struct UnpairedView: View {
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 20)
+    }
+}
+
+// MARK: - Locked
+
+private struct LockedView: View {
+    var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer()
+            Image(systemName: "lock.fill")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(Theme.textMuted)
+                .padding(.bottom, 22)
+            Text("Assistant is locked")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(Theme.textBase)
+            Text("Face ID opens it. Then approving is a tap.")
+                .font(.system(size: 15))
+                .foregroundStyle(Theme.textMuted)
+                .multilineTextAlignment(.center)
+                .padding(.top, 8)
+            Spacer()
+            if let failure = model.lock.failure {
+                StatusLine(status: AppModel.Status(text: failure, isError: true))
+                    .padding(.bottom, 16)
+            }
+            Button {
+                Task { await model.lock.unlock() }
+            } label: {
+                Label("Unlock with Face ID", systemImage: "faceid")
+            }
+            .buttonStyle(WideButtonStyle(prominent: true))
+            .disabled(model.lock.state != .locked)
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 20)
+    }
+}
+
+/// Sees every touch in the window, without taking any, for the idle lock.
+private struct TouchTracker: UIViewRepresentable {
+    let onTouch: @MainActor () -> Void
+
+    func makeUIView(context: Context) -> TrackerView {
+        TrackerView(onTouch: onTouch)
+    }
+
+    func updateUIView(_ view: TrackerView, context: Context) {}
+
+    final class TrackerView: UIView {
+        private let recognizer: TouchRecognizer
+
+        init(onTouch: @escaping @MainActor () -> Void) {
+            recognizer = TouchRecognizer(onTouch: onTouch)
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            recognizer.view?.removeGestureRecognizer(recognizer)
+            window?.addGestureRecognizer(recognizer)
+        }
+    }
+
+    final class TouchRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+        private let onTouch: @MainActor () -> Void
+
+        init(onTouch: @escaping @MainActor () -> Void) {
+            self.onTouch = onTouch
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+            delegate = self
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            onTouch()
+            // Never recognizes: every touch goes on as if it weren't here.
+            state = .failed
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
     }
 }
 
@@ -195,7 +294,7 @@ private struct PendingCard: View {
                         Button {
                             Task { await model.approve(request) }
                         } label: {
-                            Label("Approve", systemImage: "faceid")
+                            Text("Approve")
                         }
                         .buttonStyle(WideButtonStyle(prominent: true))
                     }
