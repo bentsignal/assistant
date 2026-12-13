@@ -300,6 +300,16 @@ const WORD_ALIKE: Record<string, string[]> = {
   ok: ["ok", "okay", "okey"],
 }
 
+/**
+ * How Parakeet sometimes writes a "hey" whose h it didn't catch ("A Vera.",
+ * "A Jarvis, is it done": both from his logs). These are ordinary words, so
+ * a phrase heard through one counts only said to her: leading the utterance
+ * or a sentence, with the name ending a vocative ("A Vera, ..." / "A Vera.").
+ */
+const WEAK_ALIKE: Record<string, string[]> = {
+  hey: ["a", "ah", "eh", "ay"],
+}
+
 /** The phrases that wake a persona: its own, else "hey <name>". */
 export function phrasesOf(p: WakeName): string[] {
   return p.phrases ?? [`hey ${p.name}`]
@@ -322,7 +332,8 @@ function stripPersonas(text: string, opts: WakeOptions, personas: WakeName[]): W
   const keys = words.map((w) => normalizeWord(w).replace(/'/g, ""))
   const vera = personas.find((p) => nameKey(p.name) === "vera")
 
-  type Hit = { at: number; len: number; name: string; kind: "exact" | "near" | "soft" }
+  /** `weak`: a word other than the name was heard only through `WEAK_ALIKE` ("A Vera"). */
+  type Hit = { at: number; len: number; name: string; kind: "exact" | "near" | "soft"; weak?: boolean }
   const hits: Hit[] = []
   for (const [pi, p] of personas.entries()) {
     const key = nameKey(p.name)
@@ -338,6 +349,7 @@ function stripPersonas(text: string, opts: WakeOptions, personas: WakeName[]): W
         }
         if (i + tokens.length > words.length) break
         let kind: Hit["kind"] | null = "exact"
+        let weak = false
         for (const [j, t] of tokens.entries()) {
           const w = keys[i + j]
           if (t === key) {
@@ -345,14 +357,18 @@ function stripPersonas(text: string, opts: WakeOptions, personas: WakeName[]): W
             const k = m ?? (vera === p && SOFT_WAKE.has(w) ? "soft" : null)
             if (!k) kind = null
             else if (k !== "exact") kind = k
-          } else if (!(WORD_ALIKE[t] ?? [t]).includes(w)) kind = null
+          } else if (WEAK_ALIKE[t]?.includes(w)) weak = true
+          else if (!(WORD_ALIKE[t] ?? [t]).includes(w)) kind = null
           if (!kind) break
         }
-        if (kind) hits.push({ at: i, len: tokens.length, name: p.name, kind })
+        if (kind) hits.push({ at: i, len: tokens.length, name: p.name, kind, ...(weak ? { weak } : {}) })
       }
     }
   }
   const leading = (i: number) => i <= maxLeading && keys.slice(0, i).every((w) => FILLERS.has(w))
+  // A sentence of his own can come first: the App joins what he said before a
+  // pause to what follows ("Oh there it is. A Jarvis, is it done").
+  const sentenceStart = (i: number) => i > 0 && /[.?!]$/.test(words[i - 1])
   const explicit = (h: Hit) => keys.slice(h.at, h.at + h.len).some((w) => w === nameKey(h.name) || w.endsWith(nameKey(h.name)))
   const result = (h: Hit, rest: string): WakeMatch => ({
     found: true,
@@ -362,8 +378,13 @@ function stripPersonas(text: string, opts: WakeOptions, personas: WakeName[]): W
     ...(h.kind === "exact" && explicit(h) ? { explicit: true } : {}),
   })
   // Leading: "Hey Vera, what time is it?" (a near miss or "Hey Sarah," counts here only).
+  // A weak phrase ("A Vera.") only leading the utterance or a sentence, as a vocative.
   const lead = hits
-    .filter((h) => leading(h.at) && (h.kind === "exact" || (soft && (h.kind === "near" || vocativeEnd(words, h.at + h.len - 1)))))
+    .filter((h) =>
+      h.weak
+        ? h.kind === "exact" && (leading(h.at) || sentenceStart(h.at)) && vocativeEnd(words, h.at + h.len - 1)
+        : leading(h.at) && (h.kind === "exact" || (soft && (h.kind === "near" || vocativeEnd(words, h.at + h.len - 1)))),
+    )
     .sort((a, b) => a.at - b.at || (a.kind === "exact" ? -1 : 1))[0]
   if (lead) return result(lead, afterWake(words, lead.at + lead.len))
 
@@ -378,7 +399,7 @@ function stripPersonas(text: string, opts: WakeOptions, personas: WakeName[]): W
       return { found: true, soft: true, name: vera.name, text: afterWake(words, 2) }
     }
   }
-  const exact = hits.filter((h) => h.kind === "exact")
+  const exact = hits.filter((h) => h.kind === "exact" && !h.weak)
   // Trailing: "what's the weather, hey Vera?"
   const tail = exact.find((h) => h.at + h.len === words.length)
   if (tail) return result(tail, cleanEdges(words.slice(0, tail.at).join(" ")))

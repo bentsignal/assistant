@@ -216,3 +216,38 @@ test("bareNameAddress: the bare name said to her, for the one-time notice", asyn
   assert.equal(bareNameAddress("Vera the app is broken", personas), null)
   assert.equal(bareNameAddress("Jarvis, lights", personas), null, "it still wakes him")
 })
+
+test("wake phrases: his real misses from the logs wake her; 'a <name>' in conversation doesn't", () => {
+  const personas = ["Vera", "Alfred", "Jarvis", "Optimus", "Buzz", "Saul", "Tony"].map((name) => ({ name }))
+  const opts = { personas }
+  // Parakeet wrote "hey" as "A" (GamerBox, Dec 13 and Dec 4).
+  assert.deepEqual(gate({ text: "A Vera." }, closed, now, opts), { action: "wake", text: "", persona: "Vera" })
+  // ...and the App had joined what he said before a pause in front of it.
+  assert.deepEqual(gate({ text: "Oh there it is. A Jarvis, is it done" }, closed, now, opts), {
+    action: "turn",
+    text: "is it done",
+    via: "wake",
+    persona: "Jarvis",
+  })
+  assert.equal(gate({ text: "Ah Vera, what time is it?" }, closed, now, opts).action, "turn")
+  // These woke her already and still do.
+  for (const t of ["Is there a hey Vera.", "Jarvis. Hey Jarvis, is it done?", "Hey Vera.", "Hey Vera"]) {
+    assert.notEqual(gate({ text: t }, closed, now, opts).action, "ignore", t)
+  }
+  // "a <name>" that isn't said to her: not leading, or not a vocative.
+  for (const t of [
+    "I pushed a Vera build",
+    "a Vera build is out",
+    "is that a Tony?",
+    "we need a Jarvis for the kitchen",
+    "A Tony Stark kind of guy",
+    "Oh, Jarvis would never do something so stupid.",
+    "Dude, I'm Tony Stark, bro",
+    "I can also talk to Tony Soprano and Optimus Prime",
+    "Injured. Better call Saul.",
+    "That's a Saul thing. A Buzz cut, maybe",
+    "Hey Sarah is coming over",
+  ]) {
+    assert.equal(gate({ text: t }, closed, now, opts).action, "ignore", t)
+  }
+})

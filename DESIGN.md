@@ -49,7 +49,11 @@ Settings (Enter applies it) or by voice ("Vera, call yourself Nova": the
 brain's `set_name` tool). It applies live, nothing restarts:
 
 - **Wake phrases** (`assistant/core/src/gate.ts`): "hey <name>" wakes her
-  ("Hey Vera", "hey, Vera", "hay Vera", "Heyvera"), not the bare name, which
+  ("Hey Vera", "hey, Vera", "hay Vera", "Heyvera"; and "A Vera." / "Ah Vera,",
+  Parakeet's "hey" without its h, but only leading the utterance or a sentence
+  and as a vocative, so "a Vera build" never wakes her; a sentence can come
+  first because the App joins speech across a pause: "Oh there it is. A
+  Jarvis, is it done"), not the bare name, which
   comes up in conversation (Vera is also an app's name). Each persona has
   `wakePhrases` (unset: "hey <name>", following a rename) and `bareName`
   (off by default; on, the name alone wakes it as before: anywhere in a
