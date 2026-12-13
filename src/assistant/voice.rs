@@ -31,6 +31,34 @@ pub(crate) struct Status {
     /// The service's current voice.
     pub(crate) voice: Option<String>,
     pub(crate) voices: Vec<Voice>,
+    /// Voice ID's speaker model (`speaker` in `/v1/health`), when the service reports it.
+    pub(crate) speaker: Option<Speaker>,
+}
+
+/// Voice ID's speaker model as the service reports it: `state` is starting,
+/// downloading, loading, ready or failed, and `error` says why it isn't ready.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Speaker {
+    pub(crate) ready: bool,
+    pub(crate) state: String,
+    pub(crate) error: Option<String>,
+}
+
+fn speaker(health: &Value) -> Option<Speaker> {
+    let speaker = health.get("speaker")?;
+    let ready = speaker.get("ready")?.as_bool()?;
+    Some(Speaker {
+        ready,
+        state: speaker
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or(if ready { "ready" } else { "failed" })
+            .to_owned(),
+        error: speaker
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
 }
 
 /// How to start the voice service: `app.voiceService.command` (an argv),
@@ -217,6 +245,7 @@ pub(crate) fn probe(url: String, stop: Arc<AtomicBool>, report: impl Fn(Status) 
                     ready,
                     voice: voice.clone(),
                     voices: Vec::new(),
+                    speaker: health.as_ref().and_then(speaker),
                 };
                 if ready {
                     status.voices = match &last {
@@ -266,5 +295,21 @@ mod tests {
         );
         assert_eq!(voices(&json!(["a", "b"])).len(), 2);
         assert!(voices(&json!({"ready": true})).is_empty());
+    }
+
+    #[test]
+    fn reads_voice_ids_speaker_model_from_health() {
+        let failed = json!({"ready": true, "speaker": {"ready": false, "model": "m", "state": "failed", "error": "no network"}});
+        assert_eq!(
+            speaker(&failed),
+            Some(Speaker {
+                ready: false,
+                state: "failed".into(),
+                error: Some("no network".into())
+            })
+        );
+        let old = json!({"ready": true, "speaker": {"ready": true, "model": "m", "error": null}});
+        assert_eq!(speaker(&old).map(|s| s.state), Some("ready".into()));
+        assert_eq!(speaker(&json!({"ready": true})), None);
     }
 }

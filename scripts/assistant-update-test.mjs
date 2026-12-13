@@ -7,13 +7,16 @@
 //   node scripts/assistant-update-test.mjs [--work S:\dev\cache\uptest] [--keep]
 //
 // Needs a package from scripts/assistant-package.sh in dist/ (its stage is relabelled to make
-// the "newer" B and the broken C), the voice models (ASSISTANT_VOICE_MODELS, default
-// ~/.assistant/models) and a speech model folder (ASSISTANT_STT_MODELS, default
-// ~/.assistant/models/stt; downloaded there once if empty).
+// the "newer" B and the broken C), Qwen3-TTS in ~/.assistant/models/hf, and a speech model
+// folder (ASSISTANT_STT_MODELS, default ~/.assistant/models/stt; downloaded there once if
+// empty). The voice models folder is the test's own, as a fresh install sees it: only Qwen
+// (linked from the real cache), no Voice ID speaker model. ASSISTANT_VOICE_MODELS uses another.
 //
 // 1. Bootstrap: install-assistant.ps1 installs A from the feed (download, checksum, unpack,
 //    install-self: a voice env made from A's uv.lock, install.json, launcher).
-// 2. The launcher starts A; it confirms it started cleanly.
+// 2. The launcher starts A; it confirms it started cleanly, and its voice service fetches
+//    Voice ID's speaker model (pinned, checksum-checked) into the empty models folder, with
+//    Hugging Face's offline mode on for everything else.
 // 3. The feed's nightly becomes B; Settings' "Check" and "Update" (through the sim control
 //    port) download, verify, unpack, hand over, quit, and B starts and confirms; A is kept as
 //    previous.
@@ -21,7 +24,7 @@
 //    rolls back to B and notes C's failure.
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { connect } from "node:net"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
@@ -42,6 +45,10 @@ const home = join(work, "home")
 const feed = join(work, "feed")
 const dist = join(repo, "dist")
 const realHome = join(homedir(), ".assistant")
+const models = process.env.ASSISTANT_VOICE_MODELS ?? join(work, "models")
+// assistant/voice/assistant_voice/speaker.py's pin.
+const SPEAKER_FILE = "voxceleb_resnet34_LM.onnx"
+const SPEAKER_SHA256 = "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"
 
 const log = (...a) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...a)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -124,6 +131,12 @@ if (!existsSync(stage)) fail("no dist/stage: run scripts/assistant-package.sh fi
 if (running().length) fail(`an assistant.exe is running (${running().join(", ")}); quit it first`)
 rmSync(work, { recursive: true, force: true })
 mkdirSync(home, { recursive: true })
+if (!process.env.ASSISTANT_VOICE_MODELS) {
+  // A fresh install's models folder: Qwen (4.5 GB, linked, not copied) and nothing else.
+  const qwen = "models--Qwen--Qwen3-TTS-12Hz-1.7B-Base"
+  mkdirSync(join(models, "hf", "hub"), { recursive: true })
+  symlinkSync(join(realHome, "models", "hf", "hub", qwen), join(models, "hf", "hub", qwen), "junction")
+}
 mkdirSync(feed, { recursive: true })
 writeFileSync(join(home, "config.json"), JSON.stringify({
   brain: { harness: "script" },
@@ -140,7 +153,7 @@ const env = {
   ASSISTANT_AUDIO_SIM: "echo_db=-30,delay_ms=60,noise_db=-75",
   ASSISTANT_SIM_CONTROL: `127.0.0.1:${simPort}`,
   ASSISTANT_UPDATE_API: `http://127.0.0.1:${feedPort}`,
-  ASSISTANT_VOICE_MODELS: process.env.ASSISTANT_VOICE_MODELS ?? join(realHome, "models"),
+  ASSISTANT_VOICE_MODELS: models,
   ASSISTANT_STT_MODELS: process.env.ASSISTANT_STT_MODELS ?? join(realHome, "models", "stt"),
 }
 const A = base.label
@@ -166,6 +179,18 @@ try {
   spawn(join(root, "assistant.exe"), ["--hidden"], { env, detached: true, stdio: "ignore" }).unref()
   await until("A's sim port", async () => (await sim("")).startsWith("ok"), 60)
   await until("A running from versions\\A", () => running().some((p) => p.toLowerCase().endsWith(`\\versions\\${A}\\assistant.exe`.toLowerCase())), 30)
+  const speaker = await until("Voice ID's speaker model to be ready", async () => {
+    const h = await (await fetch(`http://127.0.0.1:${voicePort}/v1/health`, { signal: AbortSignal.timeout(2000) })).json()
+    if (h.speaker?.state === "failed") fail(`Voice ID's model: ${h.speaker.error}`)
+    return h.speaker?.ready ? h.speaker : null
+  }, 240)
+  const fetched = join(models, "speaker", SPEAKER_FILE)
+  if (!existsSync(fetched) || sha256(fetched) !== SPEAKER_SHA256) fail(`no verified speaker model at ${fetched}`)
+  const voiceLog = readFileSync(join(home, "logs", "voice.log"), "utf8")
+  const how = voiceLog.match(/speaker model (downloaded in [\d.]+s|taken from the Hugging Face cache)/)
+  if (!how) fail("voice.log doesn't say how the speaker model got there")
+  await until("the App to see Voice ID ready (Settings' status)", () => /speaker=Some\(Speaker \{ ready: true/.test(readFileSync(join(home, "logs", "assistant-app.log"), "utf8")), 30)
+  log(`   Voice ID ready (${speaker.model}): the speaker model was ${how[1]}`)
 
   log("3. B is published; Check, then Update")
   release(B, { notes: "- Updates: Stable and Nightly\n- Safe switch with rollback" })

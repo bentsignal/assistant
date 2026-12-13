@@ -8,11 +8,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { createServer, type Server } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { CORE_DIR } from "../src/config.ts"
 import { Approvals, TestApprover } from "../src/security/approvals.ts"
-import { DEFAULT_SECURITY, Security, type SecuritySettings } from "../src/security/index.ts"
+import { cantCheck, DEFAULT_SECURITY, describeSpeaker, Security, type SecuritySettings } from "../src/security/index.ts"
 import { tierOf, type PolicyContext } from "../src/security/policy.ts"
 import { dropOutliers, Voiceprint } from "../src/security/voiceprint.ts"
 import { FakeApp, sleep, testConfig, type Cmd } from "../scripts/fake-app.ts"
@@ -292,5 +293,88 @@ test("'learn my voice': his next utterances teach a voiceprint, nothing reaches 
     await app.waitFor((c) => c.cmd === "speak" && c.text === "It's late.", 5000, m)
   } finally {
     await app.stop()
+  }
+})
+
+// ---- Voice ID's model missing (docs/assistant-security.md, "When Voice ID isn't ready") ----
+
+const DOWN = "503: speaker model unavailable: the speaker model (26 MB) isn't downloaded: couldn't download it from huggingface.co: timed out"
+
+test("judge: with his voiceprint on file and the model down, nobody is his (fail closed) and it says why; without one, nothing changes", () => {
+  const { sec } = security(settings())
+  assert.equal(cantCheck(DOWN), true)
+  assert.equal(cantCheck("422: too short (0.20s)"), false)
+  assert.equal(sec.judge(null, { sampleError: DOWN }).trust, "owner", "nobody enrolled: nothing to check against")
+  sec.print.replace(MODEL, [his(1).embedding, his(2).embedding, his(3).embedding])
+  assert.equal(sec.judge({ ...his(4), speechMs: 3000 }).trust, "owner")
+  const v = sec.judge(null, { sampleError: DOWN })
+  assert.equal(v.trust, "guest", "the model being gone never opens anything up")
+  assert.equal(v.unchecked, DOWN)
+  assert.match(v.note, /^can't check voices: 503/)
+  // ...and his verified turn a moment ago doesn't vouch for a short one now.
+  assert.equal(sec.judge({ embedding: jitter([0.1, 0.05, 0, 1, 0.4, 0, 0.2, 0], 2), model: MODEL, speechMs: 600 }).trust, "guest")
+  assert.equal(sec.judge(null, { sampleError: "422: too short (0.20s)" }).unchecked, undefined)
+})
+
+test("status says Voice ID isn't ready and why, and what that means with and without his voiceprint", () => {
+  const { sec } = security(settings())
+  const down = { ready: false, state: "failed", error: "speaker model unavailable: couldn't download it from huggingface.co: timed out" }
+  assert.equal(describeSpeaker(down), "Voice ID's speaker model isn't available: couldn't download it from huggingface.co: timed out")
+  assert.match(describeSpeaker({ ready: false, state: "downloading" }), /still downloading/)
+  assert.match(sec.status(down), /^Voice ID isn't ready: .*huggingface\.co.* She can't learn his voice until it is\./)
+  sec.print.replace(MODEL, [his(1).embedding, his(2).embedding, his(3).embedding])
+  assert.match(sec.status(down), /nobody's voice can be checked, so she can only talk/)
+  assert.doesNotMatch(sec.status({ ready: true, state: "ready" }), /isn't ready/)
+})
+
+/** A voice service whose /v1/health reports Voice ID's model as `speaker`. */
+async function voiceService(speaker: Record<string, unknown>): Promise<{ port: number; server: Server }> {
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "application/json")
+    res.end(JSON.stringify(req.url === "/v1/health" ? { ready: true, voice: "isla", speaker } : { voices: [] }))
+  })
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+  return { port: (server.address() as { port: number }).port, server }
+}
+
+test("model down, his voiceprint on file: she says voice ID isn't working (not that she doesn't know him), and nothing reaches the brain", async () => {
+  const script = [{ match: "email", steps: [{ tool: "speak", args: { text: "Reading it." } }] }]
+  const app = await FakeApp.start({ config: testConfig(), script })
+  try {
+    enroll(app.home)
+    app.send({ type: "ready", mic: "m" })
+    const m = app.mark
+    await app.say("Hey Vera, read me my email.", { voiceError: DOWN, lengthMs: 2500 })
+    await app.waitFor((c) => c.cmd === "speak" && /voice ID isn't working/.test(String(c.text)), 5000, m)
+    assert.ok(!speaks(app.since(m)).includes("Sorry, I don't recognise your voice."))
+    assert.equal(told(app.home).length, 0, "nothing reached the brain")
+    assert.match(app.stderr, /voice: can't check voices: 503: speaker model unavailable/)
+  } finally {
+    await app.stop()
+  }
+})
+
+test("'learn my voice' while the model is missing: she says why, and enrollment doesn't start", async () => {
+  const { port, server } = await voiceService({ ready: false, model: "x", state: "failed", error: "the speaker model (26 MB) isn't downloaded: couldn't download it from huggingface.co: timed out" })
+  const script = [
+    { match: "learn my voice", steps: [{ tool: "voice_id", args: { action: "learn" } }, { tool: "speak", args: { text: "Okay." } }] },
+    { match: "what time", steps: [{ tool: "speak", args: { text: "It's late." } }] },
+  ]
+  const app = await FakeApp.start({ config: testConfig({ app: { voiceService: { port } } }), script })
+  try {
+    app.send({ type: "ready", mic: "m" })
+    let m = app.mark
+    await app.say("Hey Vera, learn my voice.", { voiceError: DOWN, lengthMs: 1500 })
+    await app.waitFor((c) => c.cmd === "speak" && c.text === "Okay.", 5000, m)
+    assert.match(app.stderr, /voice id: can't learn his voice: Voice ID's speaker model isn't available: the speaker model \(26 MB\) isn't downloaded/)
+    assert.doesNotMatch(app.stderr, /enrollment started/)
+    await sleep(1700)
+    m = app.mark
+    await app.say("Hey Vera, what time is it?", { voiceError: DOWN, lengthMs: 2000 })
+    await app.waitFor((c) => c.cmd === "speak" && c.text === "It's late.", 5000, m)
+    assert.ok(!existsSync(join(app.home, "voiceprint.json")))
+  } finally {
+    await app.stop()
+    server.close()
   }
 })

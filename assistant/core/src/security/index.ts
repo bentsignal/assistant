@@ -49,6 +49,38 @@ export interface Verdict {
   /** For the log: the score, the threshold, and how it was decided. */
   note: string
   score?: number
+  /** Voice ID couldn't check this voice at all (its model is missing, say): why. */
+  unchecked?: string
+}
+
+/**
+ * Voice ID's speaker model, as the voice service's `/v1/health` reports it
+ * (`speaker`: state starting, downloading, loading, ready or failed), or
+ * "unreachable" when the service isn't answering.
+ */
+export interface SpeakerHealth {
+  ready: boolean
+  state: string
+  error?: string | null
+}
+
+/**
+ * Whether the App's `voice_error` means Voice ID can't check voices right
+ * now (the model is missing or loading, the service is down, it timed out),
+ * rather than that this utterance was too short to judge (422).
+ */
+export function cantCheck(sampleError: string | undefined): boolean {
+  return !!sampleError && !/^422\b/.test(sampleError)
+}
+
+/** Why Voice ID isn't ready, in words she can say. */
+export function describeSpeaker(h: SpeakerHealth): string {
+  if (h.ready) return "Voice ID is ready"
+  const why = h.error ? `: ${h.error.replace(/^speaker model unavailable: /, "")}` : ""
+  if (h.state === "unreachable") return `the voice service isn't answering, so Voice ID can't run${why}`
+  if (h.state === "downloading") return "Voice ID's speaker model (26 MB) is still downloading"
+  if (h.state === "loading" || h.state === "starting") return "Voice ID's speaker model is still loading"
+  return `Voice ID's speaker model isn't available${why}`
 }
 
 /** A score this far over the threshold, on a long enough utterance, teaches the print. */
@@ -75,6 +107,8 @@ export class Security {
   readonly approvals: Approvals
   private lastOwnerAt = 0
   private enrollment: Enrollment | null = null
+  /** What the App's last utterance said about the speaker model: a sample (it works), or why not. */
+  private lastSample: { at: number; ok: boolean; error?: string } | null = null
   /** One line on the phone's state for `status` (paired, push). */
   phoneNote?: () => string
 
@@ -110,10 +144,17 @@ export class Security {
   judge(sample: VoiceSample | null | undefined, opts: { typed?: boolean; sampleError?: string } = {}): Verdict {
     const s = this.settings().voice
     const now = this.now()
+    if (sample || opts.sampleError) this.noteSample(sample, opts.sampleError)
     if (!s.enabled) return { trust: "owner", note: "voice check off" }
     if (!this.print.enrolled) return { trust: "owner", note: "no voiceprint yet" }
     if (!sample) {
       if (opts.typed) return { trust: "owner", note: "typed (no voice)" }
+      // His voiceprint is on file but Voice ID can't check anyone: fail closed
+      // (nothing but open tools), and say so rather than call him a stranger.
+      if (cantCheck(opts.sampleError)) {
+        this.lastOwnerAt = 0
+        return { trust: "guest", note: `can't check voices: ${opts.sampleError}`, unchecked: opts.sampleError }
+      }
       return { trust: "guest", note: `no voice sample${opts.sampleError ? ` (${opts.sampleError})` : ""}` }
     }
     const score = this.print.score(sample)
@@ -165,6 +206,17 @@ export class Security {
 
   tierOf(call: Call): { tier: Tier; why?: string } {
     return tierOf(call, this.policy())
+  }
+
+  /** Remembers whether the App could embed the last utterance (Voice ID works, or why it doesn't). */
+  noteSample(sample: VoiceSample | null | undefined, error?: string): void {
+    if (sample) this.lastSample = { at: this.now(), ok: true }
+    else if (cantCheck(error)) this.lastSample = { at: this.now(), ok: false, error }
+  }
+
+  /** The last utterance in the past `ms` was embedded: the speaker model works. */
+  sampledRecently(ms = 60_000): boolean {
+    return !!this.lastSample?.ok && this.now() - this.lastSample.at <= ms
   }
 
   // ---- enrollment ("learn my voice") ---------------------------------------
@@ -234,9 +286,18 @@ export class Security {
     return this.print.forget()
   }
 
-  status(): string {
+  /** `speaker`: the voice service's word on the model (null when it couldn't be asked). */
+  status(speaker?: SpeakerHealth | null): string {
     const s = this.settings()
     const info = this.print.info()
+    const down = s.voice.enabled && speaker && !speaker.ready
+    const model = down
+      ? `Voice ID isn't ready: ${describeSpeaker(speaker)}. ${
+          info
+            ? "Until it is, nobody's voice can be checked, so she can only talk: everything but speak, show, hide and set_volume is refused, for him too."
+            : "She can't learn his voice until it is."
+        } Settings shows the same. `
+      : ""
     const voice = !s.voice.enabled
       ? "The voice check is off."
       : info
@@ -248,7 +309,7 @@ export class Security {
         : this.approvals.configured
           ? `Sensitive actions also need an approval (${s.approval.approver} approver); one approval lasts ${s.approval.minutes} min.`
           : "No phone approver is set up, so sensitive actions need only his voice. Pairing his iPhone in Settings (Phone) sets one up."
-    return `${voice} ${phone}${this.enrolling ? " Enrollment is listening now." : ""}`
+    return `${model}${voice} ${phone}${this.enrolling ? " Enrollment is listening now." : ""}`
   }
 }
 

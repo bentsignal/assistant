@@ -151,14 +151,14 @@ export class FakeApp {
   /** Shawn says something: speech_start, a partial, then the final. */
   async say(
     text: string,
-    opts: { duringPlayback?: boolean; skipStart?: boolean; ms?: number; voice?: { embedding: number[]; model: string }; lengthMs?: number } = {},
+    opts: { duringPlayback?: boolean; skipStart?: boolean; ms?: number; voice?: { embedding: number[]; model: string }; voiceError?: string; lengthMs?: number } = {},
   ) {
     // `lengthMs` dates the start back, so a long utterance needn't take that long to send.
     const start = Date.now() - (opts.lengthMs ?? 0)
     if (!opts.skipStart) this.send({ type: "speech_start", t: start })
     this.send({ type: "partial", text: text.split(" ").slice(0, 2).join(" "), t: start + 100 })
     await sleep(opts.ms ?? 150)
-    this.send({ type: "final", text, start, end: Date.now(), during_playback: !!opts.duringPlayback, ...(opts.voice ? { voice: opts.voice } : {}) })
+    this.send({ type: "final", text, start, end: Date.now(), during_playback: !!opts.duringPlayback, ...(opts.voice ? { voice: opts.voice } : {}), ...(opts.voiceError ? { voice_error: opts.voiceError } : {}) })
   }
 
   /** Resolves with the first command (from index `from`) matching. */

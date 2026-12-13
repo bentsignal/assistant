@@ -12,6 +12,7 @@ import { formatSkill, isInteractive, skillSlug, splitCommand } from "./skills.ts
 import { launchedId } from "./t3.ts"
 import { describeRun } from "./commands.ts"
 import { describeVoices, fetchVoices, pickVoice } from "./voices.ts"
+import { describeSpeaker } from "./security/index.ts"
 
 /**
  * What to say when T3 refuses an action for its access level: plainly, with
@@ -557,10 +558,15 @@ ${JSON.stringify(envs, null, 1)}`, 4000)
       : `"${line}" (${run.id}) is still running after ${Math.round(waitMs / 1000)} s; it goes on in the background. When it ends Shawn gets a chime and you get its output with his next message. Say so in a few words.`) + sofar
   },
 
-  voice_id(assistant, args) {
+  async voice_id(assistant, args) {
     const action = String(args?.action ?? "status").toLowerCase()
     const sec = assistant.security
     if (action === "learn") {
+      const speaker = await assistant.speakerHealth()
+      if (!speaker.ready) {
+        assistant.log(`voice id: can't learn his voice: ${describeSpeaker(speaker)}`)
+        return `Voice ID isn't ready, so you can't learn his voice yet: ${describeSpeaker(speaker)}. Tell him that plainly in a sentence or two (Settings shows the same), and don't ask him to start talking.`
+      }
       assistant.learnVoice()
       return "Listening for his voice now: his next utterances (about 20 seconds of speech, within 3 minutes; no wake word needed) teach it, and Core says when it's done. Say one short line now, like 'Go ahead, talk to me for about twenty seconds; read something out if you like.', and stop."
     }
@@ -569,7 +575,7 @@ ${JSON.stringify(envs, null, 1)}`, 4000)
       sec.approvals.revoke("voiceprint forgotten")
       return had ? "Forgot his voice: nobody's voice is checked until he has you learn it again. Confirm in a few words." : "There was no voiceprint to forget."
     }
-    return sec.status()
+    return sec.status(await assistant.speakerHealth())
   },
 
   read_system_prompt(assistant) {

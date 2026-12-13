@@ -254,6 +254,9 @@ impl Controller {
                 format!("{} \u{00b7} {}", alert.detail, ago(alert.at)),
             );
         }
+        if let Some(status) = voice_id_status(self.voice.speaker.as_ref()) {
+            return status;
+        }
         Status {
             tone: Tone::Ready,
             title: "Listening".into(),
@@ -386,11 +389,60 @@ impl Controller {
     }
 }
 
+/// Voice ID while its speaker model isn't ready: never silent (docs/assistant-security.md).
+fn voice_id_status(speaker: Option<&super::super::voice::Speaker>) -> Option<Status> {
+    let speaker = speaker.filter(|speaker| !speaker.ready)?;
+    let quiet = |detail: &str| Status {
+        tone: Tone::Quiet,
+        title: "Listening".into(),
+        detail: detail.into(),
+    };
+    Some(match speaker.state.as_str() {
+        "downloading" => quiet("Voice ID is downloading its speaker model (26 MB)"),
+        "starting" | "loading" => quiet("Voice ID is loading its speaker model"),
+        _ => Status {
+            tone: Tone::Problem,
+            title: "Voice ID isn't ready".into(),
+            detail: format!(
+                "{} \u{00b7} {{name}} can't check voices until it's ready",
+                speaker
+                    .error
+                    .as_deref()
+                    .unwrap_or("the speaker model isn't available")
+            ),
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn voice_id_says_why_it_isnt_ready() {
+        use crate::assistant::voice::Speaker;
+        let speaker = |ready: bool, state: &str, error: Option<&str>| Speaker {
+            ready,
+            state: state.into(),
+            error: error.map(str::to_owned),
+        };
+        assert_eq!(voice_id_status(None), None);
+        assert_eq!(voice_id_status(Some(&speaker(true, "ready", None))), None);
+        let failed = voice_id_status(Some(&speaker(
+            false,
+            "failed",
+            Some("the speaker model (26 MB) isn't downloaded: no network"),
+        )))
+        .unwrap();
+        assert_eq!(failed.tone, Tone::Problem);
+        assert_eq!(failed.title, "Voice ID isn't ready");
+        assert!(failed.detail.starts_with("the speaker model (26 MB) isn't downloaded: no network"));
+        let downloading = voice_id_status(Some(&speaker(false, "downloading", None))).unwrap();
+        assert_eq!(downloading.tone, Tone::Quiet);
+        assert!(downloading.detail.contains("downloading"));
+    }
 
     #[test]
     fn ago_reads_like_a_person() {

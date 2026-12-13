@@ -51,8 +51,9 @@ app downloads releases without signing in.
   applies start at login, which also moves an old repo-build entry over.
 - **User data stays in `~/.assistant`** and updates never touch it: `config.json`,
   `system-prompt.md` and its history, logs, jobs, the inbox, `voices\` (Shawn's
-  own voices), and `models\` (Qwen3-TTS; Parakeet in `models\stt` when Hex isn't
-  installed).
+  own voices), and `models\` (Qwen3-TTS; Voice ID's speaker model in
+  `models\speaker`, which the voice service fetches on its first start; Parakeet
+  in `models\stt` when Hex isn't installed).
 - **The voice venv** is made from the release's `uv.lock` by its own `uv.exe`
   (`uv sync --frozen --no-install-project`; the service's code runs from the
   release). One venv per lock: `~/.assistant/voice/venv` (the one `setup.ps1`

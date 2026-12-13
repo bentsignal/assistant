@@ -272,8 +272,11 @@ A local process the app spawns (hidden), listening on `127.0.0.1`:
   acknowledgements this way.
 - `POST /v1/speaker/embed` (raw f32 mono PCM, `X-Sample-Rate`, 16 kHz) returns
   `{"embedding":[…],"model","ms"}`: Voice ID's speaker embedding (WeSpeaker
-  ResNet34 on the CPU, `speaker.py`); 503 while its model loads, 422 for audio
-  too short to judge. `/v1/health` reports it as `speaker`.
+  ResNet34 on the CPU, `speaker.py`); 503 while its model isn't ready, 422 for
+  audio too short to judge. `/v1/health` reports it as `speaker`
+  (`{"ready","model","state","error"}`; state `downloading`, `loading`, `ready`
+  or `failed`, and why): the service fetches the pinned model itself on start
+  when it's missing.
 - Closing the speech connection cancels synthesis. Unknown voice or preset: 400.
 - Implemented in `assistant/voice` (see its README). Setup: `assistant\voice\scripts\setup.ps1`.
   Spawn: `~\.assistant\voice\venv\Scripts\pythonw.exe -m assistant_voice serve --port 7314

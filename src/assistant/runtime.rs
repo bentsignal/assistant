@@ -825,6 +825,7 @@ impl Controller {
         tracing::info!(
             ready = status.ready,
             voices = status.voices.len(),
+            speaker = ?status.speaker,
             "voice service"
         );
         trace::record("voice", json!({"ready": status.ready}));

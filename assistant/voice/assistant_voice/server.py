@@ -1,6 +1,9 @@
 """The voice service: HTTP on 127.0.0.1 (see "Voice service contract" in DESIGN.md).
 
-GET  /v1/health  -> {"ready": bool, "voice": "...", "sample_rate": 24000, ...}
+GET  /v1/health  -> {"ready": bool, "voice": "...", "sample_rate": 24000, ...,
+                     "speaker": {"ready", "model", "state", "error"}}: Voice ID's model;
+                     state is starting, downloading, loading, ready or failed, and
+                     error says why it isn't ready
 GET  /v1/voices  -> {"default": "...", "voices": [...], "presets": [...]}
 POST /v1/voices/reload -> the same, after reading the voice list again (user voices)
 POST /v1/speech  {"text": "...", "voice"?: "...", "preset"?: "..."}
@@ -12,7 +15,7 @@ POST /v1/speech/warm {"items": [{"text": "...", "voice"?: "..."}]}
                  so they play at once (Core's acknowledgements).
 POST /v1/speaker/embed  raw little-endian f32 mono PCM (X-Sample-Rate, default 16000)
                  -> {"embedding": [...], "model": "...", "ms": n}: a speaker
-                 embedding for Voice ID (speaker.py); 503 while the model loads,
+                 embedding for Voice ID (speaker.py); 503 while the model isn't ready,
                  422 for audio too short to judge.
 """
 from __future__ import annotations
@@ -59,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ready": s.ready, "voice": s.default_voice, "preset": s.default_preset,
                              "sample_rate": SAMPLE_RATE, "engines": s.engines.loaded(),
                              "error": s.error,
-                             "speaker": {"ready": self.speaker.ready, "model": MODEL_ID, "error": self.speaker.error}})
+                             "speaker": self.speaker.health()})
         elif self.path == "/v1/voices":
             self._json(200, s.describe())
         else:
@@ -74,8 +77,6 @@ class Handler(BaseHTTPRequestHandler):
         try:
             rate = int(self.headers.get("X-Sample-Rate") or 16000)
             pcm = np.frombuffer(body[: len(body) // 4 * 4], dtype="<f4")
-            if not self.speaker.ready and self.speaker.error is None:
-                return self._json(503, {"error": "speaker model is still loading"})
             t0 = time.perf_counter()
             emb = self.speaker.embed(pcm, rate)
             ms = 1000 * (time.perf_counter() - t0)
@@ -83,6 +84,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"embedding": emb, "model": MODEL_ID, "ms": round(ms)})
         except ValueError as e:
             return self._json(422, {"error": str(e)})
+        except RuntimeError as e:  # the model isn't ready: health and Settings say why
+            return self._json(503, {"error": str(e)})
         except Exception as e:
             log.exception("speaker embedding failed")
             return self._json(503, {"error": f"{type(e).__name__}: {e}"})
@@ -168,7 +171,7 @@ def serve(synth: Synth, host: str = "127.0.0.1", port: int = 7314):
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     threading.Thread(target=synth.warm, name="warm", daemon=True).start()
-    threading.Thread(target=Handler.speaker.load, name="speaker", daemon=True).start()
+    threading.Thread(target=Handler.speaker.run, name="speaker", daemon=True).start()
     log.info("listening on http://%s:%d", host, port)
     try:
         httpd.serve_forever(poll_interval=0.25)

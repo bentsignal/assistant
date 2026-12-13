@@ -5,6 +5,7 @@
   python  -m assistant_voice voices
   python  -m assistant_voice calibrate      (measure every voice's loudness gain; runs on demand otherwise)
   python  -m assistant_voice add-voice --id ID --name Name --clip file [--text "..."] [--start S --end S]
+  python  -m assistant_voice fetch-models   (Voice ID's speaker model, pinned and checksum-checked; serve fetches it too)
 
 Defaults come from the "voice" section of ~/.assistant/config.json:
   {"voice": {"port": 7314, "voice": "vera", "preset": "vera"}}
@@ -105,6 +106,7 @@ def main(argv=None):
         p.add_argument("--preset", default=None, help="effects preset (default: the voice's own, else vera)")
     from .add_voice import register, add_voice
     register(sub, cfg)
+    sub.add_parser("fetch-models")
     say = sub._name_parser_map["say"]
     say.add_argument("text")
     say.add_argument("--out", help="write a WAV instead of playing it")
@@ -114,6 +116,10 @@ def main(argv=None):
     _logging(args.cmd != "serve")
     if args.cmd == "add-voice":
         return add_voice(args)
+    if args.cmd == "fetch-models":
+        from .speaker import fetch
+        print(fetch())
+        return 0
 
     from .synth import Synth
     synth = Synth(args.voice, args.preset or cfg.get("preset", "vera"))

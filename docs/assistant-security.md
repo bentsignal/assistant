@@ -15,9 +15,16 @@ prompt-injected, so it can't decide, mint, extend or see any of this.
 - **The model.** WeSpeaker ResNet34 (VoxCeleb, large-margin fine-tuned,
   Apache-2.0), as ONNX on the CPU in the voice service
   (`assistant/voice/assistant_voice/speaker.py`): about 40 ms for a few
-  seconds of speech. It downloads (26 MB) into the voice models folder on
-  first use, like Qwen3-TTS; `setup.ps1` fetches it too. Nothing leaves the
-  machine.
+  seconds of speech. It's pinned like Hex's speech models (one Hugging Face
+  revision, its size and SHA-256) and lives in `~/.assistant/models/speaker/`.
+  The voice service fetches it in the background whenever it starts without
+  a verified copy (a fresh install, an update onto a machine that never had
+  it), as a plain HTTPS download, so the Hugging Face offline mode the Qwen
+  loader turns on doesn't block it; a copy an older `setup.ps1` left in the
+  Hugging Face cache is adopted instead. A failed fetch retries (30 s, 2 min,
+  10 min, then every 30 min). `setup.ps1` (`python -m assistant_voice
+  fetch-models`) fetches it up front. Only the model is downloaded; nothing
+  leaves the machine.
 - **The path.** The App keeps each utterance's echo-cancelled audio; when its
   `final` is ready, it posts the audio to the voice service
   (`POST /v1/speaker/embed`) and sends the final to Core with the embedding
@@ -65,6 +72,33 @@ A barge-in still stops her voice for anyone (that's audio, before any
 words); a stranger's "stop" doesn't stop her work. The loopback debug hook
 (`POST /api/utterance`) isn't speech: without an embedding it's his, as any
 local program could act as him anyway.
+
+### When Voice ID isn't ready
+
+The model can be missing (still downloading, no network on the first start,
+a damaged file) or the voice service down. That's never silent:
+
+- **Settings' status** says "Voice ID is downloading its speaker model" while
+  it fetches, and "Voice ID isn't ready" with the reason (and when it retries)
+  once a fetch fails. The voice service's `/v1/health` reports it as
+  `speaker` (`state`: starting, downloading, loading, ready, failed; `error`).
+- **"Learn my voice"** doesn't start listening: she says Voice ID isn't ready
+  and why. If it breaks mid-enrollment she stops and says so.
+- **`voice_id status`** leads with it.
+
+What the gate does meanwhile:
+
+- **No voiceprint yet:** nothing changes. Nobody is checked before he
+  enrolls, so there's nothing a missing model could open up.
+- **His voiceprint on file:** it **fails closed**. A turn whose voice
+  couldn't be checked (the App's `voice_error` is anything but "too short")
+  is nobody's: only open tools run, sensitive ones never, even with a phone
+  approval, and a recent verified turn doesn't vouch for it. In `refuse` mode
+  she says "I can't check voices right now: voice ID isn't working, so I
+  can't do anything until it is. Settings says why." (at most once a minute)
+  instead of claiming not to know him; in `guest` mode the brain is told
+  voices can't be checked. It ends by itself once the model is back (the
+  service keeps retrying); at the PC, the "Locked out?" steps below also work.
 
 ## Tiers
 

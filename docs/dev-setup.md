@@ -50,6 +50,10 @@ export PATH="/s/dev/tools/node22:/s/dev/tools/VulkanSDK/Bin:$VS/CMake/bin:$VS/Ni
 
 - **Voice (Qwen3-TTS 1.7B Base)**: `~/.assistant/models/hf`, downloaded by
   `assistant\voice\scripts\setup.ps1` (or on first use).
+- **Voice ID (WeSpeaker ResNet34, 26 MB)**: `~/.assistant/models/speaker`,
+  pinned and checksum-checked; the voice service fetches it on start when it's
+  missing (`setup.ps1` does too). The update test starts from a models folder
+  without it, so it proves a fresh install gets it.
 - **Speech to text (Parakeet Unified English, 697 MB)**: Assistant reads the
   installed Hex's models (`%LOCALAPPDATA%\hex\models`) when Hex has any, as on
   GamerBox. Winserve has no Hex, so it uses `~/.assistant/models/stt`, and the

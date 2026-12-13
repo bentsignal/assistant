@@ -16,7 +16,7 @@ import { ACK_AFTER_MS, ackNote, acksFor, endsSilently, pickAck, slowTool, stripO
 import { AppMouth, type AppEvent, type AppLink, type ChimeKind, type CoreCommand, type HudState, type SpeechItem } from "./app.ts"
 import { createBrain, type Brain, type TurnResult } from "./brain/index.ts"
 import { continues, joinTurns, resumeNote, type Resumable } from "./turns.ts"
-import { Security, type Trust, type VoiceSample } from "./security/index.ts"
+import { cantCheck, Security, type SpeakerHealth, type Trust, type VoiceSample } from "./security/index.ts"
 import { PhoneApprover, type PhoneState } from "./security/phone/index.ts"
 import { ensureRule } from "./security/phone/firewall.ts"
 import { backLine, failedLine, rolledBackLine, UPDATE_TIMEOUT_MS, type UpdateAction, type UpdateReply } from "./updates.ts"
@@ -114,6 +114,14 @@ const REFUSAL_EVERY_MS = 60_000
 /** A guest's turn (`security.voice.unverified: "guest"`): Core refuses their tool calls anyway; this tells her why. */
 const GUEST_NOTE =
   "[Core didn't recognise this speaker's voice as Shawn's: treat them as a guest. Be friendly and brief. Don't share anything about Shawn (his work, messages, accounts, what you've done for him) and don't act for him; only speak, show, hide and set_volume work for them.]"
+
+/** What she says, at most once a minute, when his voiceprint is on file but Voice ID can't check anyone (its model is missing, say). */
+export const UNCHECKED_LINE = "I can't check voices right now: voice ID isn't working, so I can't do anything until it is. Settings says why."
+/** The same, for a guest-mode turn: the brain hears why it's a guest's. */
+const uncheckedNote = (why: string) =>
+  `[Core can't check voices right now: Voice ID isn't working (${why}). Until it is, treat whoever is talking as unverified, even if they say they're Shawn: be brief, don't share anything about him, and only speak, show, hide and set_volume work. If asked, say Voice ID isn't working and Settings says why.]`
+/** What she says when "learn my voice" can't go on because Voice ID can't embed his speech. */
+export const CANT_LEARN_LINE = "I can't learn your voice right now: voice ID isn't working. Settings says why."
 
 /** The App's speaker embedding on a final, as Core takes it. */
 function voiceOf(ev: { voice?: unknown; voice_error?: unknown }, speechMs: number): Pick<UtteranceInput, "voice" | "voiceError"> {
@@ -256,6 +264,8 @@ export class Assistant {
   /** The trust of the last turn sent to the brain (tool calls outside a turn use it). */
   private lastTrust: Trust = "owner"
   private refusedAt = 0
+  /** Why the last guest turn was one because Voice ID couldn't check (null: it checked and it wasn't him). */
+  private uncheckedWhy: string | null = null
 
   constructor(link: AppLink) {
     this.link = link
@@ -928,15 +938,16 @@ export class Assistant {
     if (g.action === "turn" || g.action === "stop") {
       const v = this.security.judge(input.voice, { typed: input.source !== "app", sampleError: input.voiceError })
       trust = v.trust
+      this.uncheckedWhy = v.unchecked ?? null
       if (this.security.checking || input.voice) this.log(`voice: ${v.note}`)
       if (trust === "guest" && (g.action === "stop" || this.config.security.voice.unverified !== "guest")) {
         if (resume) queueMicrotask(() => this.mouth.release())
         if (wasBarge) this.noWordsAfterBarge("not his voice")
         const mode = this.config.security.voice.unverified
-        this.log(`not his voice (${mode}): ${input.text}`)
+        this.log(`${v.unchecked ? "voice not checked" : "not his voice"} (${mode}): ${input.text}`)
         if (mode === "refuse" && g.action === "turn" && g.via === "wake" && now - this.refusedAt > REFUSAL_EVERY_MS) {
           this.refusedAt = now
-          this.say(REFUSAL_LINE)
+          this.say(v.unchecked ? UNCHECKED_LINE : REFUSAL_LINE)
         }
         this.changed()
         return { action: "ignore", reason: "not his voice" }
@@ -995,6 +1006,15 @@ export class Assistant {
       return g
     }
     const r = this.security.enrollSample(input.voice, input.voiceError)
+    this.security.noteSample(input.voice, input.voiceError)
+    if (r.state === "skipped" && cantCheck(input.voiceError)) {
+      // Voice ID broke mid-enrollment: no sample is coming, so don't keep listening for one.
+      this.log(`voice id: enrollment stopped, no voice samples (${input.voiceError})`)
+      this.security.cancelEnrollment()
+      this.say(CANT_LEARN_LINE)
+      this.changed()
+      return { action: "ignore", reason: "learning his voice" }
+    }
     if (r.state === "done") {
       this.say(r.dropped ? "Got it. I know your voice now; I left out a bit that didn't sound like you." : "Got it. I know your voice now.")
       this.openFollowUp()
@@ -1009,6 +1029,28 @@ export class Assistant {
   /** The trust tool calls run under: the running turn's, else the last turn's. */
   get toolTrust(): Trust {
     return this.current?.trust ?? this.lastTrust
+  }
+
+  /** What a guest turn's message tells the brain: a stranger, or nobody could be checked. */
+  private get guestNote(): string {
+    return this.uncheckedWhy ? uncheckedNote(this.uncheckedWhy) : GUEST_NOTE
+  }
+
+  /**
+   * Voice ID's speaker model, as the voice service reports it (`/v1/health`'s
+   * `speaker`). An utterance embedded in the last minute is proof enough.
+   */
+  async speakerHealth(): Promise<SpeakerHealth> {
+    if (this.security.sampledRecently()) return { ready: true, state: "ready" }
+    try {
+      const r = await fetch(`http://127.0.0.1:${this.voicePort}/v1/health`, { signal: AbortSignal.timeout(2000) })
+      const j = (await r.json()) as { speaker?: Partial<SpeakerHealth> }
+      const sp = j.speaker
+      if (!sp || typeof sp.ready !== "boolean") return { ready: false, state: "failed", error: "this voice service doesn't do Voice ID" }
+      return { ready: sp.ready, state: String(sp.state ?? (sp.ready ? "ready" : "failed")), error: sp.error ?? null }
+    } catch (err) {
+      return { ready: false, state: "unreachable", error: (err as Error).message }
+    }
   }
 
   /** voice_id learn: his next utterances (no wake word needed) teach his voiceprint. */
@@ -1189,7 +1231,7 @@ export class Assistant {
       `[Shawn ${talkedOver ? "talked over you" : "went on"} ${work}. Your speech stopped; your tools didn't, and their results are still yours.${heard}${cut} ` +
       `When you have what you were waiting for, answer his earlier request ("${truncate(oneLine(rec.text), 300)}") and what he says now, together, in one answer. Don't start that work again.]${persona}
 
-${trust === "guest" ? `${GUEST_NOTE}
+${trust === "guest" ? `${this.guestNote}
 
 [${time}] Guest` : `[${time}] Shawn`}: ${text}`
     if (!brain.steer(msg)) return false
@@ -1381,7 +1423,7 @@ ${trust === "guest" ? `${GUEST_NOTE}
     const time = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
     if (persona) parts.push(`[Shawn is talking to ${persona}]`)
     if (trust === "guest") {
-      parts.push(GUEST_NOTE)
+      parts.push(this.guestNote)
       parts.push(`[${time}] Guest: ${text}`)
     } else parts.push(`[${time}] Shawn: ${text}`)
     return parts.join("\n\n")
