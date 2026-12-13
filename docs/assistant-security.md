@@ -208,12 +208,16 @@ side in the iPhone's keychain.
 7317) only while a phone is paired or a QR is showing, on every interface,
 and answers nothing there but the phone protocol. **The firewall**: the
 first Pair iPhone asks Windows (one UAC prompt) for an inbound rule for that
-port on private networks, "Assistant phone approver (TCP 7317)"
+port, "Assistant phone approver (TCP 7317, local)"
 (`src/security/phone/firewall.ts`). A rule for the port, not for Core's
 node.exe, because node.exe moves with every release and Windows would ask
-again after each update. Windows counts the Tailscale network as private,
-so that's enough wherever he is with Tailscale on; his home LAN works
-directly only if Windows counts it as private too. Declined, Windows asks
+again after each update. The rule holds on every network profile, Public
+included (a home network Windows calls Public, or Tailscale's
+"unidentified" one, would otherwise block the phone with nothing but
+"couldn't reach her" on it), but only from the local subnet and Tailscale's
+100.64.0.0/10, never from the internet. An older private-only rule ("...
+(TCP 7317)") is replaced in the same prompt, so a PC paired before this
+asks once more at its next Pair iPhone. Declined, Windows asks
 about node.exe itself instead. The QR lists
 every address the phone might reach Core on: each LAN address, the
 Tailscale address (100.x) when Tailscale runs, and `<hostname>.local`. The

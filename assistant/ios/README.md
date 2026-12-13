@@ -18,6 +18,9 @@ SwiftUI, iOS 18+, Swift 6, no packages. Bundle id
   first next time.
 - `Approver/AppModel.swift`: pairing, sync, answers, push.
 - `ApproverTests/`: Core's test vectors.
+- `Approver/Assets.xcassets/AppIcon.appiconset`: Vera's mark (the tray's),
+  in light, dark and tinted. Drawn by `python scripts/assistant-icon.py`;
+  don't edit the PNGs by hand.
 
 This is not the repo's top-level `ios/` (upstream Hex's dictation app).
 

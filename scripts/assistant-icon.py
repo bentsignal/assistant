@@ -2,7 +2,8 @@
 dark rounded tile of hex.ico with Vera's mark (three nested, rounded,
 downward triangles, a "V" built the way Hex's nested hexagons are) in
 white. Small sizes keep two levels so the mark stays legible. The tray
-draws the same mark at runtime (src/assistant/icon.rs).
+draws the same mark at runtime (src/assistant/icon.rs). Also draws the
+iPhone approver's icon (light, dark and tinted) into assistant/ios.
 
     python scripts/assistant-icon.py
 """
@@ -40,12 +41,11 @@ def triangle(radius, cy):
     return [(0, cy + radius), (radius * c, cy - radius / 2), (-radius * c, cy - radius / 2)]
 
 
-def mark_alpha(size, scale=1.0):
+def mark_alpha(size, scale=1.0, ss=6):
     """The mark's coverage over a size x size square, filling `scale` of it."""
     small = size <= 20
     radius, width, round_ = 1.04, (0.2 if small else 0.11), (0.12 if small else 0.08)
     levels, dot = ((1.0,), 0.46) if small else ((1.0, 0.6), 0.27)
-    ss = 6
     n = size * ss
     c = ((np.arange(n) + 0.5) / n * 2 - 1) / scale
     x, y = np.meshgrid(c, c)
@@ -89,6 +89,34 @@ def tile(size):
     return Image.fromarray(out, "RGBA")
 
 
+IOS = ROOT / "assistant" / "ios" / "Approver" / "Assets.xcassets" / "AppIcon.appiconset"
+IOS_SCALE = 0.6  # the mark's share of the full-bleed square iOS masks
+
+
+def ios_icons(size=1024):
+    """The iPhone app's icon (assistant/ios): the same mark, full bleed, in
+    the three appearances iOS draws. Any: white on Hex's iPhone dark (the
+    app's Theme, #17191D at the top to #0A0B0D). Dark: the mark alone on
+    clear, for iOS to put on its own dark. Tinted: a white mark on black, a
+    grayscale iOS colors by lightness."""
+    mark = mark_alpha(size, scale=IOS_SCALE, ss=3)
+    rows = np.linspace(0, 1, size)[:, None, None]
+    top, bottom = np.array([0x17, 0x19, 0x1D]), np.array([0x0A, 0x0B, 0x0D])
+    bg = top * (1 - rows) + bottom * rows
+    m = mark[..., None]
+    any_ = bg * (1 - m) + 246 * m
+    dark = np.zeros((size, size, 4))
+    dark[..., :3] = 242
+    dark[..., 3] = mark * 255
+    tinted = np.repeat(mark[..., None], 3, axis=2) * 255
+    as_img = lambda a, mode: Image.fromarray(np.clip(a, 0, 255).round().astype(np.uint8), mode)
+    return {
+        "AppIcon.png": as_img(np.broadcast_to(any_, (size, size, 3)), "RGB"),
+        "AppIcon-Dark.png": as_img(dark, "RGBA"),
+        "AppIcon-Tinted.png": as_img(tinted, "RGB"),
+    }
+
+
 def main():
     sizes = [16, 20, 24, 32, 40, 48, 64, 256]
     images = [tile(s) for s in sizes]
@@ -96,6 +124,9 @@ def main():
     images[-1].save(path, sizes=[(s, s) for s in sizes], append_images=images[:-1])
     tile(256).save(ROOT / "resources" / "windows" / "assistant-256.png")
     print(f"wrote {path}")
+    for name, image in ios_icons().items():
+        image.save(IOS / name)
+    print(f"wrote {IOS}")
 
 
 if __name__ == "__main__":

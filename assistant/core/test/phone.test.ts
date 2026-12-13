@@ -14,6 +14,7 @@ import { verify } from "node:crypto"
 import { Approvals, type ApprovalSettings } from "../src/security/approvals.ts"
 import { approvalMessage, boxKey, fromB64url, open, seal, verifyApproval } from "../src/security/phone/crypto.ts"
 import { BUNDLE_ID, PhoneApprover, type PhoneState } from "../src/security/phone/index.ts"
+import { elevatedCommand, ruleScript } from "../src/security/phone/firewall.ts"
 import { apnsTestKey, FakeApns, FakePhone, parseQr, softwareKey } from "../scripts/fake-phone.ts"
 import { FakeApp, sleep, testConfig } from "../scripts/fake-app.ts"
 
@@ -248,4 +249,18 @@ test("Settings › Phone: Pair shows a QR, pairing sets the approver to phone, a
     await app.stop()
     apns.close()
   }
+})
+
+test("the firewall rule covers every network profile, but only the local subnet and Tailscale", () => {
+  const script = ruleScript(7317)
+  assert.match(script, /New-NetFirewallRule -DisplayName 'Assistant phone approver \(TCP 7317, local\)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7317 -Profile Any -RemoteAddress LocalSubnet,100\.64\.0\.0\/10/)
+  assert.doesNotMatch(script, /RemoteAddress Any/)
+  // The first, private-only rule is replaced in the same UAC prompt.
+  assert.match(script, /Remove-NetFirewallRule -DisplayName 'Assistant phone approver \(TCP 7317\)'/)
+  assert.throws(() => ruleScript(0))
+  // One elevated, hidden PowerShell runs it, with no quoting to break.
+  const cmd = elevatedCommand(script)
+  assert.match(cmd, /-Verb RunAs -WindowStyle Hidden -Wait/)
+  const encoded = /'-EncodedCommand','([A-Za-z0-9+/=]+)'/.exec(cmd)?.[1] ?? ""
+  assert.equal(Buffer.from(encoded, "base64").toString("utf16le"), script)
 })
