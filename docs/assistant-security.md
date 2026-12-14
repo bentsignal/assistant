@@ -253,6 +253,9 @@ bundle id (`com.bentsignal.assistant.approver`); the APNs environment
 app at pairing. Without a key, requests still wait for the app (he can open
 it by hand), and the log says the push couldn't be sent.
 
+**Calls.** The same pairing and port also carry calls: he calls her from
+the app, a native iOS call. See [`assistant-call.md`](assistant-call.md).
+
 ### The protocol (v1)
 
 Core: `src/security/phone/`. App: `assistant/ios`. Test vectors in

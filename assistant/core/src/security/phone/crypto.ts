@@ -80,3 +80,52 @@ export function verifyApproval(publicKeyX963: string, message: Buffer, signature
     return false
   }
 }
+
+// ---- calls (docs/assistant-call.md) -------------------------------------------
+
+/** Direction tags: the first 4 bytes of a call frame's AES-GCM nonce. */
+export const CALL_UP = 1
+export const CALL_DOWN = 2
+export const CALL_AAD = Buffer.from("assistant-call/v1")
+/** A call frame's plaintext starts with its kind. */
+export const KIND_AUDIO = 1
+export const KIND_CONTROL = 2
+
+/** The AES key for one leg of a call: the pairing secret, the call's id and the leg's hello nonce. */
+export function callKey(secret: Uint8Array, callId: string, nonce: string): Buffer {
+  return Buffer.from(hkdfSync("sha256", secret, Buffer.from("assistant-call"), Buffer.from(`v1 call\n${callId}\n${nonce}`, "utf8"), 32))
+}
+
+function callNonce(dir: number, seq: bigint): Buffer {
+  const n = Buffer.alloc(12)
+  n.writeUInt32BE(dir, 0)
+  n.writeBigUInt64BE(seq, 4)
+  return n
+}
+
+/** One call frame (a WebSocket binary message): seq (8, big-endian) || ciphertext || tag (16). */
+export function sealFrame(key: Uint8Array, dir: number, seq: bigint, kind: number, body: Uint8Array): Buffer {
+  const c = createCipheriv("aes-256-gcm", key, callNonce(dir, seq))
+  c.setAAD(CALL_AAD)
+  const head = Buffer.alloc(8)
+  head.writeBigUInt64BE(seq)
+  const ct = Buffer.concat([c.update(Buffer.from([kind])), c.update(body), c.final()])
+  return Buffer.concat([head, ct, c.getAuthTag()])
+}
+
+/** Opens a call frame; throws when it wasn't sealed with this key in this direction. */
+export function openFrame(key: Uint8Array, dir: number, frame: Uint8Array): { seq: bigint; kind: number; body: Buffer } {
+  const raw = Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength)
+  if (raw.length < 8 + 1 + 16) throw new Error("frame too short")
+  const seq = raw.readBigUInt64BE(0)
+  const d = createDecipheriv("aes-256-gcm", key, callNonce(dir, seq))
+  d.setAAD(CALL_AAD)
+  d.setAuthTag(raw.subarray(raw.length - 16))
+  const plain = Buffer.concat([d.update(raw.subarray(8, raw.length - 16)), d.final()])
+  return { seq, kind: plain[0], body: plain.subarray(1) }
+}
+
+/** The bytes the phone signs to start a call (Face ID): which call, its one-time nonce, on which Core and phone, until when. */
+export function callMessage(m: { core: string; device: string; callId: string; nonce: string; expiresAt: number }): Buffer {
+  return Buffer.from(["assistant-call/v1", m.core, m.device, m.callId, m.nonce, String(m.expiresAt)].join("\n"), "utf8")
+}
