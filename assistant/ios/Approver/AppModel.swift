@@ -19,6 +19,18 @@ final class AppModel {
         var isError: Bool
     }
 
+    enum AppTab: Hashable {
+        case approvals
+        case settings
+    }
+
+    /// What just happened, for a haptic.
+    struct Feedback: Equatable {
+        enum Kind { case approved, denied, failed }
+        var kind: Kind
+        var id = UUID()
+    }
+
     private(set) var pairing: Pairing?
     private(set) var pending: [PendingRequest] = []
     private(set) var history: [HistoryItem] = []
@@ -27,6 +39,10 @@ final class AppModel {
     var status: Status?
     /// The request a notification tap opened.
     var focusRid: String?
+    var tab: AppTab = .approvals
+    private(set) var feedback: Feedback?
+    /// Whether he's allowed notifications (nil until checked).
+    private(set) var notificationsAllowed: Bool?
     var showScanner = false
     /// A pairing link that came while already paired: he confirms replacing it.
     var replacePairingURL: URL?
@@ -40,6 +56,7 @@ final class AppModel {
     private var apnsToken: String?
     private var tokenFailed = false
     private var syncing = false
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
 
     static var apnsEnv: String {
         #if DEBUG
@@ -52,8 +69,14 @@ final class AppModel {
     init(lock: AppLock = AppLock(), pairing: Pairing? = PairingStore.load()) {
         self.lock = lock
         self.pairing = pairing
-        lock.onUnlock = { [weak self] in Task { await self?.sync() } }
-        lock.onLock = { [weak self] in self?.dropShown() }
+        lock.onUnlock = { [weak self] in
+            Task { await self?.sync() }
+            self?.startPolling()
+        }
+        lock.onLock = { [weak self] in
+            self?.pollTask?.cancel()
+            self?.dropShown()
+        }
     }
 
     /// Paired and locked: only the lock screen shows.
@@ -61,7 +84,16 @@ final class AppModel {
 
     func scenePhaseChanged(_ phase: ScenePhase) {
         lock.scenePhaseChanged(phase, canPrompt: pairing != nil)
-        if phase == .active, lock.isUnlocked { Task { await sync() } }
+        if phase == .active, lock.isUnlocked {
+            Task { await sync() }
+            startPolling()
+        }
+        if phase == .active { Task { await refreshNotificationSettings() } }
+    }
+
+    func refreshNotificationSettings() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        notificationsAllowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
     }
 
     /// Locked: nothing it showed stays in memory (the next unlock fetches it
@@ -206,6 +238,19 @@ final class AppModel {
 
     // MARK: - Requests
 
+    /// While it's open and unlocked, it asks every 10 s too, so a request
+    /// shows even when no push came (no APNs key, or the push was missed).
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self, self.lock.isUnlocked else { return }
+                await self.sync()
+            }
+        }
+    }
+
     func sync() async {
         guard let paired = pairing, lock.isUnlocked, !syncing, !isPairing else { return }
         syncing = true
@@ -250,6 +295,7 @@ final class AppModel {
             )
             let (reply, _) = try await send("answer", body, paired)
             pending.removeAll { $0.rid == request.rid }
+            feedback = Feedback(kind: .approved)
             if !lock.isUnlocked {
                 status = nil
             } else if let until = reply.until {
@@ -264,6 +310,7 @@ final class AppModel {
             // Locked while signing: the context was invalidated on purpose.
             if !lock.isUnlocked { return }
             fail(error)
+            feedback = Feedback(kind: .failed)
         }
         if focusRid == request.rid { focusRid = nil }
         await sync()
@@ -277,9 +324,11 @@ final class AppModel {
             let body = AnswerRequest(ts: Clock.nowMs(), n: ApproverCrypto.requestNonce(), rid: request.rid, decision: "denied", signature: nil)
             _ = try await send("answer", body, paired)
             pending.removeAll { $0.rid == request.rid }
+            feedback = Feedback(kind: .denied)
             status = nil
         } catch {
             fail(error)
+            feedback = Feedback(kind: .failed)
         }
         if focusRid == request.rid { focusRid = nil }
         await sync()
@@ -313,6 +362,7 @@ final class AppModel {
     func openedFromPush(core: String?, rid: String?) async {
         guard let pairing, core == nil || core == pairing.core else { return }
         focusRid = rid
+        tab = .approvals
         await sync()
     }
 

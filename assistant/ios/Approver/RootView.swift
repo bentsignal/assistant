@@ -1,28 +1,26 @@
 import SwiftUI
 import UIKit
 
+/// Not paired: the welcome. Paired and locked: only the lock screen (the
+/// app switcher's snapshot too). Unlocked: the tabs.
 struct RootView: View {
     @Bindable var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        ZStack {
-            Theme.bgDeep.ignoresSafeArea()
+        Group {
             if model.pairing == nil {
-                UnpairedView(model: model)
+                WelcomeView(model: model)
                     .transition(.opacity)
             } else if model.isLocked {
-                // Nothing else shows (the app switcher's snapshot included).
                 LockedView(model: model)
             } else {
-                PairedView(model: model)
+                MainView(model: model)
                     .transition(.opacity)
             }
         }
         .background(TouchTracker { model.lock.touched() })
-        .animation(Theme.fade, value: model.pairing == nil)
-        .preferredColorScheme(.dark)
-        .tint(Theme.textBase)
+        .animation(.smooth(duration: 0.28), value: model.pairing == nil)
         .onOpenURL { model.open($0) }
         .onChange(of: scenePhase, initial: true) { _, phase in
             model.scenePhaseChanged(phase)
@@ -35,7 +33,7 @@ struct RootView: View {
             ScannerView(onFound: { model.scanned($0) }, onCancel: { model.showScanner = false })
         }
         .alert(
-            "Pair again?",
+            "Pair Again?",
             isPresented: Binding(get: { model.replacePairingURL != nil && !model.isLocked }, set: { if !$0 { model.replacePairingURL = nil } })
         ) {
             Button("Pair") { model.confirmReplacePairing() }
@@ -43,52 +41,131 @@ struct RootView: View {
         } message: {
             Text("This replaces the pairing with \(model.herName).")
         }
+        .sensoryFeedback(trigger: model.feedback) { _, feedback in
+            switch feedback?.kind {
+            case .approved: .success
+            case .denied: .warning
+            case .failed: .error
+            case nil: nil
+            }
+        }
+    }
+}
+
+// MARK: - Tabs
+
+private struct MainView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        TabView(selection: $model.tab) {
+            Tab("Approvals", systemImage: "checkmark.shield", value: AppModel.AppTab.approvals) {
+                ApprovalsView(model: model)
+            }
+            .badge(model.pending.count)
+            Tab("Settings", systemImage: "gearshape", value: AppModel.AppTab.settings) {
+                SettingsView(model: model)
+            }
+        }
     }
 }
 
 // MARK: - Not paired
 
-private struct UnpairedView: View {
+private struct WelcomeView: View {
     var model: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer()
-            Image(systemName: "faceid")
-                .font(.system(size: 44, weight: .light))
-                .foregroundStyle(Theme.textMuted)
-                .padding(.bottom, 22)
-            Text("Assistant")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(Theme.textBase)
-            Text("Approve what Vera asks to do, with Face ID.")
-                .font(.system(size: 15))
-                .foregroundStyle(Theme.textMuted)
-                .multilineTextAlignment(.center)
-                .padding(.top, 8)
-            Spacer()
-            if let status = model.status {
-                StatusLine(status: status)
-                    .padding(.bottom, 16)
-            }
-            Button {
-                Task { await model.startScan() }
-            } label: {
-                if model.isPairing {
-                    ProgressView().tint(Theme.textContrast)
-                } else {
-                    Text("Pair with Vera")
+            ScrollView {
+                VStack(spacing: 0) {
+                    VeraMark(size: 92)
+                        .padding(.top, 72)
+                        .padding(.bottom, 24)
+                    Text("Assistant")
+                        .font(.largeTitle.bold())
+                    Text("Vera, on your iPhone.")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                    VStack(alignment: .leading, spacing: 26) {
+                        Feature(
+                            symbol: "faceid",
+                            title: "Approve with Face ID",
+                            text: "When Vera wants to do something sensitive, like sending mail, she asks here first."
+                        )
+                        Feature(
+                            symbol: "bell.badge",
+                            title: "Asked when it matters",
+                            text: "A notification brings you straight to what she wants to do."
+                        )
+                        Feature(
+                            symbol: "lock.shield",
+                            title: "Straight to your PC",
+                            text: "Requests travel sealed over your network or Tailscale. No server in between."
+                        )
+                    }
+                    .padding(.top, 44)
+                    .padding(.horizontal, 8)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
             }
-            .buttonStyle(WideButtonStyle(prominent: true))
-            .disabled(model.isPairing)
-            Text("At the PC: Settings › Phone › Pair iPhone.")
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.textFaint)
-                .padding(.top, 14)
+            .scrollBounceBehavior(.basedOnSize)
+
+            VStack(spacing: 14) {
+                if let status = model.status {
+                    Text(status.text)
+                        .font(.footnote)
+                        .foregroundStyle(status.isError ? .red : .secondary)
+                        .multilineTextAlignment(.center)
+                }
+                Button {
+                    Task { await model.startScan() }
+                } label: {
+                    Group {
+                        if model.isPairing {
+                            ProgressView()
+                        } else {
+                            Text("Pair with Vera")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .prominentWide()
+                .disabled(model.isPairing)
+                Text("At the PC: Settings › Phone › Pair iPhone.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 20)
+        .background(Color(.systemBackground))
+    }
+}
+
+private struct Feature: View {
+    var symbol: String
+    var title: String
+    var text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            Image(systemName: symbol)
+                .font(.title)
+                .foregroundStyle(.tint)
+                .frame(width: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -101,32 +178,79 @@ private struct LockedView: View {
         VStack(spacing: 0) {
             Spacer()
             Image(systemName: "lock.fill")
-                .font(.system(size: 40, weight: .light))
-                .foregroundStyle(Theme.textMuted)
-                .padding(.bottom, 22)
-            Text("Assistant is locked")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(Theme.textBase)
+                .font(.system(size: 52))
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 20)
+            Text("Assistant Is Locked")
+                .font(.title2.bold())
             Text("Face ID opens it. Then approving is a tap.")
-                .font(.system(size: 15))
-                .foregroundStyle(Theme.textMuted)
+                .font(.body)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.top, 8)
+                .padding(.top, 6)
             Spacer()
-            if let failure = model.lock.failure {
-                StatusLine(status: AppModel.Status(text: failure, isError: true))
-                    .padding(.bottom, 16)
+            VStack(spacing: 14) {
+                if let failure = model.lock.failure {
+                    Text(failure)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                }
+                Button {
+                    Task { await model.lock.unlock() }
+                } label: {
+                    Label("Unlock with Face ID", systemImage: "faceid")
+                        .frame(maxWidth: .infinity)
+                }
+                .prominentWide()
+                .disabled(model.lock.state != .locked)
             }
-            Button {
-                Task { await model.lock.unlock() }
-            } label: {
-                Label("Unlock with Face ID", systemImage: "faceid")
-            }
-            .buttonStyle(WideButtonStyle(prominent: true))
-            .disabled(model.lock.state != .locked)
+            .padding(.bottom, 8)
         }
         .padding(.horizontal, 24)
-        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity)
+        .background(Color(.systemBackground))
+    }
+}
+
+// MARK: - Shared
+
+/// Vera's mark (the app icon's), on the icon's dark tile.
+struct VeraMark: View {
+    var size: CGFloat
+
+    var body: some View {
+        Image("Mark")
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(.white)
+            .padding(size * 0.2)
+            .frame(width: size, height: size)
+            .background(
+                LinearGradient(colors: [Color(white: 0.095), Color(white: 0.04)], startPoint: .top, endPoint: .bottom),
+                in: RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+                    .strokeBorder(.separator, lineWidth: 0.5)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// A screen's main action: large, full width, filled (Liquid Glass on iOS 26).
+    @ViewBuilder
+    func prominentWide() -> some View {
+        if #available(iOS 26, *) {
+            buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .buttonBorderShape(.capsule)
+        } else {
+            buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .buttonBorderShape(.capsule)
+        }
     }
 }
 
@@ -179,200 +303,5 @@ private struct TouchTracker: UIViewRepresentable {
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
         }
-    }
-}
-
-// MARK: - Paired
-
-private struct PairedView: View {
-    @Bindable var model: AppModel
-    @State private var confirmUnpair = false
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                header
-                if let status = model.status {
-                    StatusLine(status: status)
-                }
-                VStack(spacing: 12) {
-                    if model.pending.isEmpty {
-                        Card {
-                            Text("Nothing waiting.")
-                                .font(.system(size: 15))
-                                .foregroundStyle(Theme.textMuted)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 18)
-                        }
-                    } else {
-                        ForEach(model.pending) { request in
-                            PendingCard(model: model, request: request)
-                        }
-                    }
-                }
-                if !model.history.isEmpty {
-                    HistoryList(items: model.history)
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .animation(Theme.fade, value: model.pending)
-        }
-        .scrollIndicators(.hidden)
-        .refreshable { await model.sync() }
-        .confirmationDialog("Unpair this phone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
-            Button("Unpair", role: .destructive) { Task { await model.unpair() } }
-        } message: {
-            Text("\(model.herName) forgets this phone, and sensitive actions are refused until you pair again.")
-        }
-        .alert("Couldn't reach \(model.herName)", isPresented: $model.unpairUnreached) {
-            Button("Forget Anyway", role: .destructive) { model.forget() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("She'll still ask this phone until you unpair at the PC (Settings › Phone › Unpair).")
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(Theme.success)
-                .frame(width: 7, height: 7)
-            Text(model.herName)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Theme.textBase)
-            Spacer()
-            Menu {
-                Button("Unpair", systemImage: "xmark.circle", role: .destructive) { confirmUnpair = true }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Theme.textMuted)
-                    .frame(width: 36, height: 36)
-                    .background(Theme.layer01, in: Circle())
-            }
-            .accessibilityLabel("More")
-        }
-    }
-}
-
-private struct PendingCard: View {
-    var model: AppModel
-    var request: PendingRequest
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let left = TimeInterval(request.expiresAt) / 1000 - context.date.timeIntervalSince1970
-            let expired = left <= 0
-            let busy = model.isAnswering(request)
-            Card(highlighted: model.focusRid == request.rid) {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text("\(model.herName) wants to")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.textMuted)
-                        Spacer()
-                        Text(expired ? "Expired" : Self.clock(left))
-                            .font(.system(size: 13, weight: .medium).monospacedDigit())
-                            .foregroundStyle(!expired && left < 20 ? Theme.danger : Theme.textFaint)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(request.action)
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(Theme.textBase)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let tool = request.tool, !tool.isEmpty {
-                            Text(tool)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(Theme.textFaint)
-                                .lineLimit(2)
-                        }
-                    }
-                    HStack(spacing: 10) {
-                        Button("Deny") { Task { await model.deny(request) } }
-                            .buttonStyle(WideButtonStyle(prominent: false))
-                        Button {
-                            Task { await model.approve(request) }
-                        } label: {
-                            Text("Approve")
-                        }
-                        .buttonStyle(WideButtonStyle(prominent: true))
-                    }
-                    .disabled(busy || expired)
-                    .opacity(busy || expired ? 0.5 : 1)
-                }
-            }
-        }
-    }
-
-    private static func clock(_ seconds: TimeInterval) -> String {
-        let s = max(0, Int(seconds.rounded(.up)))
-        return String(format: "%d:%02d", s / 60, s % 60)
-    }
-}
-
-private struct HistoryList: View {
-    var items: [HistoryItem]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Recent")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.textFaint)
-                .padding(.leading, 4)
-            Card {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 {
-                            Rectangle().fill(Theme.borderWeak).frame(height: 1).padding(.vertical, 12)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.action)
-                                .font(.system(size: 15))
-                                .foregroundStyle(Theme.textBase)
-                                .lineLimit(2)
-                            HStack(spacing: 6) {
-                                Text(Self.label(item.decision))
-                                    .foregroundStyle(Self.color(item.decision))
-                                Text("·").foregroundStyle(Theme.textFaint)
-                                Text(Date(timeIntervalSince1970: TimeInterval(item.at) / 1000), format: .relative(presentation: .named))
-                                    .foregroundStyle(Theme.textFaint)
-                            }
-                            .font(.system(size: 12, weight: .medium))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private static func label(_ decision: String) -> String {
-        switch decision {
-        case "approved": "Approved"
-        case "denied": "Denied"
-        case "timeout": "No answer"
-        case "unavailable": "Couldn't ask"
-        default: decision.capitalized
-        }
-    }
-
-    private static func color(_ decision: String) -> Color {
-        switch decision {
-        case "approved": Theme.success
-        case "denied": Theme.danger
-        default: Theme.textMuted
-        }
-    }
-}
-
-private struct StatusLine: View {
-    var status: AppModel.Status
-
-    var body: some View {
-        Text(status.text)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(status.isError ? Theme.danger : Theme.textMuted)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
     }
 }

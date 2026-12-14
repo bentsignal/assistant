@@ -3,7 +3,8 @@ dark rounded tile of hex.ico with Vera's mark (three nested, rounded,
 downward triangles, a "V" built the way Hex's nested hexagons are) in
 white. Small sizes keep two levels so the mark stays legible. The tray
 draws the same mark at runtime (src/assistant/icon.rs). Also draws the
-iPhone approver's icon (light, dark and tinted) into assistant/ios.
+iPhone approver's icon (light, dark and tinted) and the mark the app shows
+on its screens (a template image) into assistant/ios.
 
     python scripts/assistant-icon.py
 """
@@ -132,6 +133,19 @@ def ios_icons(size=1024):
     }
 
 
+MARK = ROOT / "assistant" / "ios" / "Approver" / "Assets.xcassets" / "Mark.imageset"
+
+
+def ios_mark(size=360):
+    """The mark alone, white on clear, for the app's screens: a template
+    image SwiftUI tints (120 pt at 3x)."""
+    mark = ios_mark_alpha(size, scale=0.96)
+    out = np.zeros((size, size, 4))
+    out[..., :3] = 255
+    out[..., 3] = mark * 255
+    return Image.fromarray(np.clip(out, 0, 255).round().astype(np.uint8), "RGBA")
+
+
 def main():
     sizes = [16, 20, 24, 32, 40, 48, 64, 256]
     images = [tile(s) for s in sizes]
@@ -142,6 +156,8 @@ def main():
     for name, image in ios_icons().items():
         image.save(IOS / name)
     print(f"wrote {IOS}")
+    ios_mark().save(MARK / "Mark.png")
+    print(f"wrote {MARK}")
 
 
 if __name__ == "__main__":

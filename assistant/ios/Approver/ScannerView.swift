@@ -7,37 +7,35 @@ struct ScannerView: View {
     var onCancel: () -> Void
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
-                QRScanner(onFound: onFound)
-                    .ignoresSafeArea()
-            } else {
-                Text("The camera isn't available. Allow it in Settings, or open the pairing code with the Camera app.")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.textMuted)
-                    .multilineTextAlignment(.center)
-                    .padding(32)
-            }
-            VStack {
-                HStack {
-                    Button("Cancel", action: onCancel)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(Theme.textBase)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    Spacer()
+        NavigationStack {
+            Group {
+                if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
+                    QRScanner(onFound: onFound)
+                        .ignoresSafeArea()
+                        .safeAreaInset(edge: .bottom) {
+                            Text("Point at the code on your PC.")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(.regularMaterial, in: Capsule())
+                                .padding(.bottom, 12)
+                        }
+                } else {
+                    ContentUnavailableView {
+                        Label("Camera Unavailable", systemImage: "camera")
+                    } description: {
+                        Text("Allow the camera in Settings, or open the pairing code with the Camera app.")
+                    }
                 }
-                Spacer()
-                Text("Point at the code on your PC.")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Theme.textBase)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
             }
-            .padding(20)
+            .navigationTitle("Scan Pairing Code")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+            }
         }
         .preferredColorScheme(.dark)
     }
