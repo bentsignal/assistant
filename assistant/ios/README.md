@@ -102,9 +102,9 @@ booted '<link>'`). Then ask for approvals on its control port:
 (`POST /pair` shows a new pairing link, `GET /state` shows what it holds).
 An approval lasts a minute there.
 
-Calls ([`scripts/fake-call.ts`](scripts/fake-call.ts)) come in on the same
-port; it checks the start signature, sends silence down and logs the level
-of what comes up. Drive her side with `POST /call/state -d speaking`,
+Calls come in on the same port through Core's own call server
+(`assistant/core/src/security/phone/call.ts`); her side sends silence and
+the log shows his level. Drive her side with `POST /call/state -d speaking`,
 `/call/flush` (she was interrupted), `/call/drop` (the network drops; the
 phone resumes) and `/call/end -d bye` (she hangs up).
 
