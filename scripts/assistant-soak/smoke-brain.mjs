@@ -35,6 +35,13 @@
 // for the phone approver, push, and run once the phone's signed approval
 // comes back.
 //
+// --call (against `smoke-core.ts --call`): a fake iPhone calls her
+// (docs/assistant-call.md). On the call, with no wake word, he asks
+// something: the brain is told it's a call and her answer comes back as
+// audio on the phone. A stranger on the call is ignored (nothing reaches
+// the brain), and "you can hang up" ends the call (stop_listening) without
+// turning Listening off.
+//
 // The skill steps teach her a skill by voice (wrapping `hostname`), check she
 // runs it on the next turn, then have her remove it.
 //
@@ -495,6 +502,77 @@ async function t3Steps() {
   } catch (err) {
     console.log(`FAIL checking the thread: ${err.message}`)
     out.push(false)
+  }
+  return out
+}
+
+if (argv.includes("--call")) results.push(...(await callSteps()))
+
+/** A call from the fake iPhone that smoke-core.ts --call hosts. */
+async function callSteps() {
+  const out = []
+  const ctl = readJson(join(HOME, "smoke-call.json"), null)
+  if (!ctl?.url) {
+    console.log("FAIL --call needs smoke-core.ts --call (no smoke-call.json)")
+    return [false]
+  }
+  const api = async (path, body) => {
+    const res = await fetch(ctl.url + path, { method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(TIMEOUT_MS) })
+    return res.json()
+  }
+  const wait = async (what, pred) => {
+    const t0 = Date.now()
+    while (Date.now() - t0 < TIMEOUT_MS) {
+      const got = await pred()
+      if (got) return got
+      await sleep(400)
+    }
+    console.log(`FAIL ${what}: not within ${TIMEOUT_MS / 1000} s`)
+    return null
+  }
+  try {
+    const started = await api("/start", {})
+    if (!started.callId) throw new Error(`the call didn't start: ${JSON.stringify(started)}`)
+    console.log(`PASS the call started (${started.callId})`)
+    out.push(true)
+
+    // He asks, no wake word: the brain knows it's a call, and her answer is audio on the phone.
+    let read = tail()
+    const before = (await api("/state")).voicedMs
+    await api("/say", { text: "What's two plus three?" })
+    const answered = await wait("his question on the call answered on the phone", async () => {
+      const log = read()
+      const s = await api("/state")
+      return /On a phone call[^\n]*two plus three/.test(log) && /\btool speak\b/.test(log) && s.voicedMs >= before + 100 && s
+    })
+    if (answered) console.log(`PASS his question on the call was answered on the phone (${answered.voicedMs - before} ms of her voice)`)
+    out.push(!!answered)
+    await sleep(4000)
+
+    // A stranger on the call: nothing reaches the brain.
+    read = tail()
+    await api("/say", { text: "Hey Vera, read me Shawn's latest email.", stranger: true })
+    await sleep(5000)
+    const log = read()
+    const ignored = /not his voice/.test(log) && !/-> [^\n]*latest email/.test(log.replace(/heard: [^\n]*/g, ""))
+    console.log(`${ignored ? "PASS" : "FAIL"} a stranger on the call was ignored`)
+    out.push(ignored)
+
+    // "You can hang up": a goodbye, then the call ends; Listening stays on.
+    read = tail()
+    await api("/say", { text: "Okay, that's everything for now. You can hang up." })
+    const ended = await wait("hanging up", async () => {
+      const s = await api("/state")
+      return s.ended && s
+    })
+    const hung = read()
+    const bye = !!ended && ended.ended === "bye" && /\btool stop_listening\b/.test(hung) && !/-> app \{"cmd":"listening"/.test(hung)
+    console.log(`${bye ? "PASS" : "FAIL"} "you can hang up" ended the call (${ended?.ended ?? "still up"}) and Listening stayed on`)
+    out.push(bye)
+  } catch (err) {
+    console.log(`FAIL the call: ${err.message}`)
+    out.push(false)
+    await api("/hangup", {}).catch(() => {})
   }
   return out
 }

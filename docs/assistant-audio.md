@@ -24,6 +24,7 @@ Code: `src/assistant/audio.rs` (the API) and `src/assistant/audio/`:
 | `resample.rs` | streaming windowed-sinc resampler, delay-free |
 | `sim.rs`, `sim/room.rs` | the simulated room the measurements below come from |
 | `simdev.rs` | simulated microphone and speakers for the real app (`ASSISTANT_AUDIO_SIM`, `docs/assistant-soak.md`) |
+| `call.rs` | a call from his iPhone as the microphone and speakers (`docs/assistant-call.md`) |
 | `cli.rs` | `hex assistant-audio sim \| live \| say \| chime \| outputs` |
 
 `hex ears` is unchanged; its pieces (`Utterances` over a `Sink`,
@@ -47,6 +48,7 @@ audio.set_voice(Some("june".into()));           // the next lines' voice; nothin
 audio.set_microphone(None);                     // reopens only the input; Ready names it again
 audio.drop_speech("s12");                       // drops one line, playing or queued: it ends failed
 audio.set_mic_muted(true);                      // closes the mic (the OS indicator goes out)
+audio.set_call(Some(link));                     // a call: the phone's audio is the mic, the phone the speakers; None ends it
 audio.chime(ChimeKind::Notify);                 // notify | listening | done | error
 let levels = audio.levels();                    // Levels { mic, out }, smoothed RMS 0..=1
 audio.speaking(); audio.volume(); audio.mic_muted();
@@ -260,6 +262,22 @@ her echo never becomes an utterance; `gate.rs` holds any utterance that
 starts during a suspicion until it is decided. `stt_source` picks what Ears
 hears: `Hybrid` (default: the suppressed output, switching to the linear one
 from a suspicion until Vera's echo has gone), `Suppressed`, or `Linear`.
+
+## On a call
+
+While a call from his iPhone is up (`set_call`, `call.rs`;
+[`assistant-call.md`](assistant-call.md)) the engine's devices are the
+call's: the microphone is the phone's 16 kHz audio through a small jitter
+buffer (60 ms to start, silence on an underrun, the oldest dropped past
+300 ms), so Ears always sees a steady stream and his utterances end on
+time even when the network stalls; the speakers are a thread that renders
+the mixer at 24 kHz in 20 ms frames, 40 ms ahead of real time, for Core to
+send on (playback stamped 120 ms late, about when he hears it). A frame
+after the mixer cut something (a barge-in, a stop) carries `flush`. The
+phone cancels her echo itself, so barge-in is held in headset mode (only
+speech stops her, nothing ducks). The PC's microphone is closed and its
+speakers idle until the call ends; what was playing or being said there
+when it started is cut, as an unplugged device's would be.
 
 ## Measurements
 

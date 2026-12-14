@@ -19,7 +19,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, openSync, r
 import net from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { generateKeyPairSync, randomBytes } from "node:crypto"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, "..", "..")
@@ -36,6 +37,8 @@ const ONLY = (opt("only", "") || "").split(",").map((x) => x.trim()).filter(Bool
 /** A dip in Vera's level deeper than this, with no barge-in right after it, is a false dip. */
 const FALSE_DIP_DB = 3
 const VOICE_PORT = Number(opt("voice-port", "7315"))
+// The phone port a fake iPhone calls her on (docs/assistant-call.md).
+const PHONE_PORT = Number(opt("phone-port", "47552"))
 const CONTROL_PORT = Number(opt("control-port", "47551"))
 const FIXTURES = resolve(opt("fixtures", join(tmpdir(), "assistant-soak", "utterances")))
 /** Bound from the end of what "Shawn" said to Vera's first audio. */
@@ -45,11 +48,24 @@ const REAL_HOME = [join(homedir(), ".assistant"), join(homedir(), ".vera")].find
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const now = () => Date.now()
+/** Core's TypeScript (the fake iPhone), through Core's own tsx. */
+const tsImport = async (file, parent) => {
+  const api = await import(pathToFileURL(join(REPO, "assistant", "core", "node_modules", "tsx", "dist", "esm", "api", "index.mjs")).href)
+  return api.tsImport(pathToFileURL(file).href, parent)
+}
+/** RMS of s16le PCM, linear. */
+const rms = (pcm) => {
+  let sum = 0
+  const n = pcm.length >> 1
+  for (let i = 0; i < n; i++) sum += pcm.readInt16LE(i * 2) ** 2
+  return Math.sqrt(sum / Math.max(1, n)) / 32768
+}
 
 // ---- what "Shawn" says, and what the scripted brain answers -------------------
 
 const U = {
   there: "Hey Vera, are you there?",
+  desk: "Hey Vera, are you back at the desk?",
   time: "Hey Vera, what time is it?",
   bare: "Hey Vera.",
   paris: "What's the weather in Paris?",
@@ -154,6 +170,7 @@ const SCRIPT = [
   rule("on the deploy", [{ sleep: 4000 }, speak("Checking the deploy.")]),
   rule("still there", [speak("Still here.")]),
   rule("are you there", [speak("I'm here.")]),
+  rule("back at the desk", [speak("Yes, back at the desk.")]),
   rule("time now", [speak("It's half past twelve.")]),
   rule("what time", [speak("It's noon.")]),
   rule("paris", [speak("Paris is mild today.")]),
@@ -301,10 +318,26 @@ class Run {
       t3: { pollSeconds: 3600 },
       jobs: { defaultCwd: REPO },
     }
+    config.security = { approval: { phone: { port: PHONE_PORT, host: "127.0.0.1" } } }
     writeFileSync(join(this.home, "config.json"), JSON.stringify(config, null, 2))
     writeFileSync(join(this.home, "brain", "script-brain.json"), JSON.stringify(SCRIPT, null, 2))
+    this.pairPhone()
     const calibration = join(REAL_HOME, "voice", "calibration.json")
     if (existsSync(calibration)) copyFileSync(calibration, join(this.home, "voice", "calibration.json"))
+  }
+
+  /**
+   * A paired iPhone, as pairing would leave it (phone.json), with a
+   * software key in place of the Secure Enclave's: Core opens the phone
+   * port on start, and the call step calls her with it.
+   */
+  pairPhone() {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+    const jwk = publicKey.export({ format: "jwk" })
+    const publicX963 = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]).toString("base64url")
+    this.phone = { core: randomBytes(8).toString("hex"), device: randomBytes(8).toString("hex"), secret: randomBytes(32).toString("base64url"), privateKey, publicX963 }
+    const device = { id: this.phone.device, name: "Soak iPhone", publicKey: publicX963, apnsToken: "", apnsEnv: "development", secret: this.phone.secret, pairedAt: new Date().toISOString() }
+    writeFileSync(join(this.home, "phone.json"), JSON.stringify({ version: 1, core: this.phone.core, device, history: [] }, null, 2))
   }
 
   env() {
@@ -1013,6 +1046,63 @@ class Run {
         .find(isFrom("speak", (m) => m.text === "The pantry is stocked."), pantry.at)
         .flatMap((s) => this.trace.find(isTo("playback", (m) => m.speak_id === s.msg.speak_id && m.state === "started"), s.t))
       this.check(staleStarted.length === 0, "the reply that came due while he talked never played (his words made a new turn)")
+      await this.hidden()
+    })
+
+    await step("a call from his iPhone: no wake word, her voice on the phone not the speakers, barge-in, hang up", async () => {
+      const { FakePhone } = await tsImport(join(REPO, "assistant", "core", "scripts", "fake-phone.ts"), import.meta.url)
+      const p = this.phone
+      const phone = new FakePhone({ v: 1, core: p.core, name: "Vera", urls: [`http://127.0.0.1:${PHONE_PORT}`], code: "", secret: p.secret, exp: 0 })
+      phone.deviceId = p.device
+      phone.key = { privateKey: p.privateKey, publicX963: p.publicX963 }
+      const t0 = now()
+      const call = await phone.call()
+      await this.trace.waitFor(isTo("call", (m) => m.state === "started" && m.call_id === call.callId), { after: t0, within: 5000, what: "the App on the call" })
+      const fixture = (name) => readFileSync(join(FIXTURES, `${name}.wav`)).subarray(44) // 16 kHz mono s16 (make-utterances.ps1)
+      const ask = async (name, reply) => {
+        const from = call.down.length
+        const at = now()
+        await call.say(fixture(name))
+        const said = { name, at, end: now() }
+        await this.heard(said)
+        this.addressed++
+        this.check(/paris|two|story/i.test(said.text), `heard "${said.text}" on the call`)
+        await this.trace.waitFor(isFrom("speak", (m) => m.text === reply), { after: at, within: REPLY_BOUND_MS + 4000, what: `Core to say "${reply}" on the call` })
+        await call.waitFor((c) => c.voicedMs(from) >= 300, REPLY_BOUND_MS + 6000, `"${reply}" on the phone`)
+        const first = call.down.slice(from).find((f) => rms(f.pcm) > 0.00316)
+        const latency = first.at - said.end
+        this.latencies.push(latency)
+        this.check(latency <= REPLY_BOUND_MS + 300, `"${reply}" reached the phone ${latency} ms after he stopped`)
+        return { from, said }
+      }
+      // No wake word on a call.
+      await ask("paris", "Paris is mild today.")
+      await call.waitFor(() => this.trace.find(isTo("playback", (m) => m.state === "finished"), t0).length > 0, 15_000, "the line to finish")
+      this.check(this.trace.find((e) => e.kind === "out" && e.end > t0 && e.rms_db > -65).length === 0, "nothing played on the PC's speakers during the call")
+      this.check(call.controls.some((c) => c.t === "state" && c.state === "speaking"), "the phone heard her state")
+      // Talking over her on the call stops her, and the phone drops her buffered audio.
+      const story = await ask("story", LONG.story)
+      await sleep(2500)
+      const flushes = call.controls.filter((c) => c.t === "flush").length
+      const at = now()
+      await call.say(fixture("two"))
+      const two = { name: "two", at, end: now() }
+      const barge = await this.trace.waitFor(isTo("barge_in"), { after: at, within: 3000, what: "a barge-in on the call" })
+      this.check(barge.t - at < 1500, `barged in ${barge.t - at} ms after he started talking on the call`)
+      this.check(call.controls.filter((c) => c.t === "flush").length > flushes, "the phone was told to flush")
+      await this.heard(two)
+      this.addressed++
+      await this.trace.waitFor(isFrom("speak", (m) => m.text === "Four."), { after: at, within: REPLY_BOUND_MS + 4000, what: "the answer to two plus two" })
+      this.check(this.trace.find(isFrom("speak", (m) => m.text === "And that is where the story ends."), story.said.at).length === 0, "the rest of the story was dropped")
+      await sleep(2000)
+      // He hangs up: the PC has its devices back and she answers there.
+      const end = now()
+      call.hangup()
+      await this.trace.waitFor(isTo("call", (m) => m.state === "ended"), { after: end, within: 5000, what: "the App to leave the call" })
+      await call.waitFor((c) => c.ended === "hangup", 5000, "the call's end")
+      this.check(this.trace.find((e) => e.kind === "out" && e.end > t0 && e.start < end && e.rms_db > -65).length === 0, "the PC's speakers stayed silent through the call")
+      await this.hidden(20_000)
+      await this.turn("desk", "Yes, back at the desk.")
       await this.hidden()
     })
 

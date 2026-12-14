@@ -17,6 +17,7 @@
 
 mod actions;
 mod alerts;
+mod call;
 mod hud;
 mod launch;
 mod ledger;
@@ -107,6 +108,8 @@ pub(crate) enum Msg {
     UpdateReady(super::update::Offer),
     /// Her "updating" line is done: hand over now.
     HandOver(super::update::Offer),
+    /// A frame of her voice for the phone, from that call.
+    CallFrame(u64, super::audio::call::CallFrame),
     /// Rune's loop ended (logoff, or Quit already handled).
     Shutdown,
 }
@@ -375,6 +378,9 @@ struct Controller {
     unconfirmed: bool,
     /// Updates Shawn asked for by voice (`voice_update.rs`).
     voice_updates: voice_update::VoiceUpdates,
+    /// A call from his iPhone is up (`call.rs`).
+    call: Option<call::ActiveCall>,
+    call_seq: u64,
 }
 
 impl Controller {
@@ -506,6 +512,8 @@ impl Controller {
             phone: Default::default(),
             unconfirmed,
             voice_updates: voice_update::VoiceUpdates::new(),
+            call: None,
+            call_seq: 0,
         };
         controller.start_audio();
         controller
@@ -600,6 +608,7 @@ impl Controller {
     /// utterance Core is waiting on, and an utterance Shawn was in the
     /// middle of.
     fn stop_audio(&mut self, why: &str) {
+        self.end_call(Some(why));
         // Its last events (and its `AudioGone`) are of an old generation now.
         self.generation += 1;
         if let Some(audio) = self.audio.take() {
@@ -651,7 +660,11 @@ impl Controller {
     /// `VOICEPRINT_WAIT`; nothing else for Core overtakes it.
     fn tell_final(&mut self, final_event: AppEvent, clip: super::audio::Clip) {
         let Some(clip) = clip.0.filter(|_| self.voice.ready) else {
-            let why = if self.voice.ready { "no audio kept" } else { "the voice service isn't ready" };
+            let why = if self.voice.ready {
+                "no audio kept"
+            } else {
+                "the voice service isn't ready"
+            };
             return self.tell_core(with_voice(final_event, Err(why.into())));
         };
         if self.voice_hold.is_some() {
@@ -778,7 +791,10 @@ impl Controller {
     fn handle(&mut self, message: Msg) -> bool {
         match message {
             Msg::CoreLine(line) => {
-                trace::record("from_core", json!({"line": line}));
+                // His voice on a call, 50 lines a second: never traced.
+                if !line.starts_with(r#"{"cmd":"call_audio""#) {
+                    trace::record("from_core", json!({"line": line}));
+                }
                 if let Some(command) = protocol::parse(&line) {
                     self.command(command);
                 }
@@ -816,6 +832,7 @@ impl Controller {
                 }
             }
             Msg::HandOver(offer) => return self.hand_over(&offer),
+            Msg::CallFrame(seq, frame) => self.call_frame(seq, frame),
             Msg::Shutdown => return true,
         }
         false
@@ -935,6 +952,8 @@ impl Controller {
             CoreCommand::Listening { on: true } => {
                 tracing::warn!("Core asked to turn Listening on; only the tray does that");
             }
+            CoreCommand::Call { state, call_id, .. } => self.call_command(&state, call_id),
+            CoreCommand::CallAudio { pcm } => self.call_audio_in(&pcm),
             CoreCommand::Error { what, message } => {
                 let title = match what.as_str() {
                     "brain" => "{name}'s brain failed",
@@ -1281,6 +1300,7 @@ impl Controller {
                 // A (re)started Core starts from nothing: it hears where
                 // things stand, and nothing of the old one's plays on.
                 self.drop_held(false);
+                self.end_call(None);
                 if self.ledger.new_core() > 0
                     && let Some(audio) = &self.audio
                 {
@@ -1302,6 +1322,7 @@ impl Controller {
                 // What the dead Core asked to say is cut, and the HUD stops
                 // showing a turn nobody is running.
                 self.drop_held(false);
+                self.end_call(None);
                 if let Some(audio) = &self.audio {
                     audio.stop_playback();
                 }
@@ -1387,7 +1408,8 @@ impl Controller {
             return;
         };
         let peak = audio.take_raw_peak();
-        if self.muted || self.ready.is_none() || peak > SILENT_PEAK {
+        // A call's silence (CallKit's mute sends zeros) isn't the microphone's.
+        if self.muted || self.ready.is_none() || self.call.is_some() || peak > SILENT_PEAK {
             self.mic_heard_at = Instant::now();
         }
         let silent = !self.heard_speech && self.mic_heard_at.elapsed() >= SILENT_FOR;

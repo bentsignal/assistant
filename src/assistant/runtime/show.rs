@@ -347,6 +347,8 @@ impl Controller {
         let problem = status.tone == Tone::Problem;
         let doing = if problem {
             status.title.clone()
+        } else if self.call.is_some() {
+            "on a call".into()
         } else if self.speaking.is_some() {
             "speaking".into()
         } else if self.muted {
@@ -438,7 +440,11 @@ mod tests {
         .unwrap();
         assert_eq!(failed.tone, Tone::Problem);
         assert_eq!(failed.title, "Voice ID isn't ready");
-        assert!(failed.detail.starts_with("the speaker model (26 MB) isn't downloaded: no network"));
+        assert!(
+            failed
+                .detail
+                .starts_with("the speaker model (26 MB) isn't downloaded: no network")
+        );
         let downloading = voice_id_status(Some(&speaker(false, "downloading", None))).unwrap();
         assert_eq!(downloading.tone, Tone::Quiet);
         assert!(downloading.detail.contains("downloading"));

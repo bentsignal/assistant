@@ -162,6 +162,8 @@ app → core:
 {"type":"barge_in","speak_id":"s12"}
 {"type":"playback","speak_id":"s12","state":"started|finished|interrupted|failed"}
 {"type":"ui","action":"stop_talking|mute|unmute|settings_changed|card_closed|phone_pair|phone_cancel|phone_unpair","card_id"?:"c3","volume"?:0.7}
+{"type":"call","state":"started|ended|failed","call_id":"…","error"?:"…"}
+{"type":"call_audio","pcm":"<base64 s16le, 24 kHz>","flush"?:true}
 ```
 
 core → app:
@@ -179,7 +181,19 @@ core → app:
 {"cmd":"name","name":"Nova"}
 {"cmd":"voice","voice":"eli"}            (or null: each persona's own voice again)
 {"cmd":"phone","state":"unpaired|pairing|paired","qr"?:"assistant-approver://pair?p=…","device"?:"Shawn's iPhone","push"?:true,"error"?:"…"}
+{"cmd":"call","state":"start|end","call_id":"…","up_rate"?:16000,"down_rate"?:24000}
+{"cmd":"call_audio","pcm":"<base64 s16le, 16 kHz>"}
 ```
+
+**Calls from his iPhone** ([`docs/assistant-call.md`](docs/assistant-call.md)):
+Core ends the call's sealed socket on the phone port and relays the audio;
+`call` start makes the audio engine's microphone and speakers the call's
+(the App answers `started`, or `failed` with a reason the phone shows), so
+his voice goes through the same speech to text, barge-in and Voice ID as
+the PC's microphone and hers goes to the phone, 20 ms at a time (`flush`:
+she was cut, the phone drops what it buffered). `end` gives the PC its
+devices back. On a call no wake word is needed, `stop_listening` hangs up,
+and a lost link stops her voice (never running work).
 
 **Nothing is ever left hanging** (v2's live test failed this way: an engine
 restart dropped a playing line with no end, Core waited 35 s, and stale
@@ -347,7 +361,8 @@ his voice, and sensitive ones (mail, accounts, other machines, computer
 use; configurable) also need a fresh approval on his iPhone once it's
 paired (Settings › Phone): a native app (`assistant/ios`) that Core wakes
 through APNs and that answers Core directly over his LAN or Tailscale, with
-a Face ID-gated Secure Enclave signature. Someone else gets one short line and nothing reaches the brain (by
+a Face ID-gated Secure Enclave signature. The same app calls her (a native
+iOS call, started with Face ID; [`docs/assistant-call.md`](docs/assistant-call.md)). Someone else gets one short line and nothing reaches the brain (by
 default). Enforced in Core, never in the prompt:
 [`docs/assistant-security.md`](docs/assistant-security.md).
 

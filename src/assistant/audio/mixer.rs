@@ -144,6 +144,9 @@ pub(crate) struct Mixer {
     duck: Ramp,
     /// Silence still to play before the next utterance.
     gap: usize,
+    /// How many times something playing was cut (a stop, or a playing line
+    /// dropped): a call's phone drops what it has buffered when it changes.
+    cuts: u64,
     /// Smoothed program level (before volume), for the HUD, as f32 bits.
     level: Arc<AtomicU32>,
     level_value: f32,
@@ -171,6 +174,7 @@ impl Mixer {
             volume: Ramp::new(volume),
             duck: Ramp::new(1.0),
             gap: 0,
+            cuts: 0,
             level,
             level_value: 0.0,
             scratch: Vec::new(),
@@ -244,6 +248,7 @@ impl Mixer {
                 }
             }
             Command::Stop => {
+                self.cuts += 1;
                 let current = self.queue.pop_front().filter(|item| item.started);
                 self.queue.clear();
                 self.gap = 0;
@@ -257,6 +262,7 @@ impl Mixer {
                 if let Some(index) = self.queue.iter().position(|item| item.id == id) {
                     let item = self.queue.remove(index).expect("found above");
                     if index == 0 && item.started {
+                        self.cuts += 1;
                         let mut fade = Ramp::new(1.0);
                         fade.set(0.0, STOP_TAU, self.rate);
                         self.stopping = Some((item, fade));
@@ -282,6 +288,11 @@ impl Mixer {
     }
 
     /// Whether anything is playing or waiting to.
+    /// How many times something playing has been cut (see `cuts`).
+    pub(crate) fn cuts(&self) -> u64 {
+        self.cuts
+    }
+
     pub(crate) fn busy(&self) -> bool {
         !self.queue.is_empty() || self.stopping.is_some() || !self.chimes.is_empty()
     }

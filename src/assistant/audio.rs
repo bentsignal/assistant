@@ -28,6 +28,7 @@
 mod align;
 mod bands;
 mod barge;
+pub(crate) mod call;
 mod chime;
 pub(crate) mod cli;
 mod duplex;
@@ -106,7 +107,11 @@ pub(crate) struct Clip(pub(crate) Option<Arc<[f32]>>);
 
 impl std::fmt::Debug for Clip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Clip({} samples)", self.0.as_ref().map_or(0, |clip| clip.len()))
+        write!(
+            f,
+            "Clip({} samples)",
+            self.0.as_ref().map_or(0, |clip| clip.len())
+        )
     }
 }
 
@@ -227,6 +232,9 @@ pub(crate) enum Request {
     /// The words speech to text leans toward (the assistant's name).
     Vocabulary(Vec<String>),
     Chime(ChimeKind),
+    /// A call from his iPhone starts (its link) or ends (`None`): the
+    /// microphone and speakers become the call's, or the PC's again.
+    Call(Option<call::CallLink>),
     Shutdown,
 }
 
@@ -350,6 +358,13 @@ impl AssistantAudio {
 
     pub(crate) fn chime(&self, kind: ChimeKind) {
         let _ = self.requests.send(Request::Chime(kind));
+    }
+
+    /// A call from his iPhone (`docs/assistant-call.md`): from now on the
+    /// engine hears `link`'s audio instead of the microphone and plays to
+    /// it instead of the speakers; `None` gives the PC its devices back.
+    pub(crate) fn set_call(&self, link: Option<call::CallLink>) {
+        let _ = self.requests.send(Request::Call(link));
     }
 
     pub(crate) fn levels(&self) -> Levels {

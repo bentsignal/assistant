@@ -44,9 +44,9 @@ The iPhone side is `assistant/ios`. Test vectors (below) are checked in
   (she'd hear the room twice otherwise); the PC goes back to normal when it
   ends. The PC's HUD shows her states as usual, and the tray says she's on
   a call.
-- **Ending.** Either side ends it: he hangs up, or she's asked to ("that's
-  all, hang up": her `stop_listening` tool ends a call instead of turning
-  Listening off). If the network drops, she stops talking at once; the
+- **Ending.** Either side ends it: he hangs up, or he asks her to ("I'm
+  done, you can hang up": her `stop_listening` tool ends a call instead of
+  turning Listening off). Turning Listening off at the PC ends it too. If the network drops, she stops talking at once; the
   phone reconnects to the same call within 20 s or the call ends. Running
   work keeps running either way.
 - **One call at a time.** She answers at once; Core refuses with a reason
@@ -168,7 +168,7 @@ the network. While CallKit's mute is on the phone sends zeros.
 | `mute` (`on`: bool) | phone | CallKit's mute changed (it keeps sending zeros); for the log. |
 | `flush` | Core | Drop her buffered audio now (he talked over her, or "stop"). |
 | `state` (`state`: `idle`, `listening`, `thinking`, `speaking`, `working`) | Core | Her state, as the PC's HUD shows it; for the call screen if wanted. |
-| `end` (`reason`) | Core | The call is over; Core closes the socket. `reason`: `hangup` (he hung up), `bye` (she was asked to hang up), `lost` (the network dropped past the grace), `replaced` (a new call from the phone), `unpaired`, `app` (her app or audio went away), `quit` (Core is shutting down). |
+| `end` (`reason`) | Core | The call is over; Core closes the socket. `reason`: `hangup` (he hung up), `bye` (she was asked to hang up), `lost` (the network dropped past the grace), `replaced` (a new call from the phone), `unpaired`, `off` (Listening was turned off at the PC), `app` (her app or audio went away), `quit` (Core is shutting down). |
 
 ### Liveness
 
@@ -221,6 +221,18 @@ The pairing secret is the approver's vector,
   and a valid signature of it by the public key
   `BCULJl2X0j-3yNC3b0XVQRlyG8CEq8tHob_DmrMXM88XTQkT5_ohDf85FH-FOUdV4oGUM_VADE0niHjZOMyqqgg`
   (X9.63): `MEYCIQDEqzrrPs8gdIscjlNKxsxv3PxGBhHNZvW4CsEpXRs46gIhAOfx_nhsN4kut4yr2vGsls96U1YCMQfW9Ghn1fHe_jYk`.
+
+## Testing
+
+- `assistant/core/test/call.test.ts`: the vectors; a call through Core with
+  a FakeApp and a fake iPhone (`scripts/fake-phone.ts`'s `FakeCall`): Face
+  ID signature checks, no wake word, her audio back, busy, barge-in's
+  flush, a stranger's voice ignored, a lost link and its resume, the grace
+  running out, and "you can hang up".
+- The soak test's call step (`docs/assistant-soak.md`): the real App, speech
+  to text and voice, a fake iPhone streaming the fixtures.
+- The real-brain smoke: `smoke-core.ts --call`, then `smoke-brain.mjs
+  --call`: a real brain on a call, a stranger ignored, hanging up by voice.
 
 ## Inside the PC
 

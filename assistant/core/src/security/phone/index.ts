@@ -6,6 +6,7 @@ import { dirname, join } from "node:path"
 import type { ApprovalRequest, Approver, Decision } from "../approvals.ts"
 import { Apns, type ApnsEnv, type ApnsKey } from "./apns.ts"
 import { approvalMessage, b64url, boxKey, fromB64url, open, p256FromX963, PROTOCOL, seal, verifyApproval } from "./crypto.ts"
+import { PhoneCalls, type CallHooks } from "./call.ts"
 
 /**
  * The phone approver (docs/assistant-security.md, "The phone approver"):
@@ -28,6 +29,8 @@ export interface PhoneSettings {
   host?: string
   /** File-only `origin`: another APNs host (tests run a fake one). */
   apns?: { keyId?: string; teamId?: string; keyFile?: string; topic?: string; origin?: string }
+  /** File-only: a call's liveness (docs/assistant-call.md; tests shorten it). */
+  call?: { lostSeconds?: number; graceSeconds?: number }
 }
 
 export interface Device {
@@ -97,6 +100,8 @@ export interface PhoneOptions {
   now?: () => number
   /** Lets the port through the firewall before a QR shows (src/security/phone/firewall.ts). */
   firewall?: (port: number) => Promise<unknown>
+  /** What a call from the phone means to her (docs/assistant-call.md); without it calls are refused. */
+  calls?: () => CallHooks | undefined
 }
 
 export class PhoneApprover implements Approver {
@@ -109,11 +114,22 @@ export class PhoneApprover implements Approver {
   private listening: Promise<number> | null = null
   private apns: Apns
   private now: () => number
+  /** Calls from the phone, on the same port (docs/assistant-call.md). */
+  readonly calls: PhoneCalls
 
   constructor(private o: PhoneOptions) {
     this.now = o.now ?? Date.now
     this.apns = o.apns ?? new Apns(() => this.o.settings().apns?.origin)
     this.store = this.load()
+    this.calls = new PhoneCalls({
+      core: () => this.store.core,
+      device: () => this.store.device,
+      name: () => this.o.name(),
+      fresh: (body) => this.fresh(body),
+      hooks: () => this.o.calls?.(),
+      now: this.now,
+      timing: () => this.o.settings().call,
+    })
     if (this.store.device) void this.listen().catch(() => {})
   }
 
@@ -221,6 +237,7 @@ export class PhoneApprover implements Approver {
   /** Forgets the phone (Settings › Phone › Unpair, or the app's own unpair). */
   unpair(why: string): boolean {
     const had = !!this.store.device
+    this.calls.end("unpaired")
     delete this.store.device
     this.save()
     for (const p of this.pending.values()) p.reject(new Error("the phone was unpaired"))
@@ -317,6 +334,7 @@ export class PhoneApprover implements Approver {
         if (!res.headersSent) reply(res, 500, { error: "internal" })
       })
     })
+    server.on("upgrade", (req, socket, head) => this.calls.upgrade(req, socket, head))
     this.listening = new Promise<number>((resolve, reject) => {
       server.once("error", (err) => {
         this.listening = null
@@ -341,6 +359,7 @@ export class PhoneApprover implements Approver {
   }
 
   close() {
+    this.calls.end("quit")
     if (this.pairing) clearTimeout(this.pairing.timer)
     this.pairing = null
     this.stopListening()

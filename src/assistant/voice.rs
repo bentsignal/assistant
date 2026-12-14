@@ -151,7 +151,10 @@ pub(crate) fn speaker_embedding(
         .http_status_as_error(false)
         .build()
         .into();
-    let body: Vec<u8> = clip.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    let body: Vec<u8> = clip
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
     let mut response = agent
         .post(&format!("{url}/v1/speaker/embed"))
         .header("Content-Type", "application/octet-stream")
@@ -165,7 +168,10 @@ pub(crate) fn speaker_embedding(
         .map_err(|error| error.to_string())?;
     let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     if status != 200 {
-        let error = value.get("error").and_then(Value::as_str).unwrap_or("failed");
+        let error = value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("failed");
         return Err(format!("{status}: {error}"));
     }
     let embedding: Vec<f32> = value

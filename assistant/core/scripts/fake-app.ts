@@ -9,6 +9,13 @@
  *
  * Playback is simulated: a `speak` gets `playback started` after `startMs`
  * and `finished` after `msPerChar` per character, unless the test barges in.
+ *
+ * Calls (docs/assistant-call.md) are simulated too: `call` start is
+ * answered, his audio from the phone goes through a simple level detector
+ * in place of speech to text (each burst of speech becomes the next entry
+ * of `callTranscripts`, with its voice embedding), and while a line plays
+ * her voice goes back to the phone as a tone, in 20 ms frames, flushed when
+ * she stops.
  */
 import { spawn, type ChildProcess } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
@@ -35,6 +42,14 @@ export interface FakeAppOptions {
   autoPlay?: boolean
   /** Echo Core's stderr (default: only with ASSISTANT_DEBUG). */
   echo?: boolean
+  /** Refuse `call` start with this error (her audio isn't ready). */
+  callRefuse?: string
+}
+
+/** What the fake speech to text "hears" in the next burst of call audio. */
+export interface CallTranscript {
+  text: string
+  voice?: { embedding: number[]; model: string }
 }
 
 export class FakeApp {
@@ -47,6 +62,14 @@ export class FakeApp {
   private waiters: { pred: (c: Cmd) => boolean; from: number; resolve: (c: Cmd) => void }[] = []
   private exited: Promise<number | null>
   readonly t0 = Date.now()
+  /** The call that's up (its id), and what its bursts of speech say, in order. */
+  callId: string | null = null
+  callTranscripts: CallTranscript[] = []
+  /** Bursts heard on the call with no transcript left (logged as "…"). */
+  callHeard = 0
+  private callPump: NodeJS.Timeout | null = null
+  private callFlush = false
+  private vad = { inSpeech: false, start: 0, lastVoice: 0 }
 
   private constructor(private opts: FakeAppOptions) {
     this.home = opts.home ?? mkdtempSync(join(tmpdir(), "assistant-fake-app-"))
@@ -100,10 +123,19 @@ export class FakeApp {
     } catch {
       throw new Error(`Core wrote a non-JSON line to stdout: ${line}`)
     }
+    if (cmd.cmd === "call_audio") {
+      this.callAudio(Buffer.from(cmd.pcm, "base64"))
+      return // 50 a second: kept out of cmds
+    }
     this.cmds.push(cmd)
     if (this.opts.echo ?? !!process.env.ASSISTANT_DEBUG) process.stderr.write(`  app<- ${line}\n`)
     if (cmd.cmd === "speak" && (this.opts.autoPlay ?? true)) this.play(cmd.speak_id, cmd.text)
-    if (cmd.cmd === "stop_speaking") for (const id of [...this.playing.keys()]) this.endPlayback(id, "interrupted")
+    if (cmd.cmd === "stop_speaking") {
+      for (const id of [...this.playing.keys()]) this.endPlayback(id, "interrupted")
+      this.callFlush = true
+    }
+    if (cmd.cmd === "call") this.onCall(cmd)
+
     const idx = this.cmds.length - 1
     for (const w of [...this.waiters]) {
       if (idx >= w.from && w.pred(cmd)) {
@@ -116,6 +148,69 @@ export class FakeApp {
   send(ev: AppEvent) {
     if (this.opts.echo ?? !!process.env.ASSISTANT_DEBUG) process.stderr.write(`  app-> ${JSON.stringify(ev)}\n`)
     this.child.stdin!.write(JSON.stringify(ev) + "\n")
+  }
+
+  private onCall(cmd: Extract<CoreCommand, { cmd: "call" }>) {
+    if (cmd.state === "start") {
+      if (this.opts.callRefuse) return this.send({ type: "call", state: "failed", call_id: cmd.call_id, error: this.opts.callRefuse })
+      this.callId = cmd.call_id
+      this.vad = { inSpeech: false, start: 0, lastVoice: 0 }
+      this.send({ type: "call", state: "started", call_id: cmd.call_id })
+      // Her voice to the phone: 20 ms frames at 24 kHz, a tone while a line plays.
+      const t0 = Date.now()
+      let sent = 0
+      let phase = 0
+      this.callPump = setInterval(() => {
+        const due = Math.floor((Date.now() - t0) / 20)
+        for (; sent < due; sent++) {
+          const pcm = Buffer.alloc(480 * 2)
+          if (this.playing.size)
+            for (let i = 0; i < 480; i++) pcm.writeInt16LE(Math.round(Math.sin((phase++ * 2 * Math.PI * 220) / 24_000) * 6000), i * 2)
+          const flush = this.callFlush
+          this.callFlush = false
+          this.send({ type: "call_audio", pcm: pcm.toString("base64"), ...(flush ? { flush: true } : {}) })
+        }
+      }, 5)
+    } else if (cmd.state === "end") {
+      if (this.callPump) clearInterval(this.callPump)
+      this.callPump = null
+      this.callId = null
+      this.send({ type: "call", state: "ended", call_id: cmd.call_id })
+    }
+  }
+
+  /** His audio from the phone: a burst over -40 dBFS is speech; 500 ms under it ends the utterance. */
+  private callAudio(pcm: Buffer) {
+    const n = pcm.length >> 1
+    let sum = 0
+    for (let i = 0; i < n; i++) sum += pcm.readInt16LE(i * 2) ** 2
+    const loud = Math.sqrt(sum / Math.max(1, n)) / 32768 > 0.01
+    const now = Date.now()
+    const v = this.vad
+    if (loud) {
+      v.lastVoice = now
+      if (!v.inSpeech) {
+        v.inSpeech = true
+        v.start = now
+        // Talking over her: the App stops her and says so.
+        const id = [...this.playing.keys()][0]
+        this.send({ type: "speech_start", t: now })
+        if (id) {
+          this.endPlayback(id, "interrupted")
+          this.callFlush = true
+          this.send({ type: "barge_in", speak_id: id })
+        }
+      }
+    } else if (v.inSpeech && now - v.lastVoice > 500) {
+      v.inSpeech = false
+      const t = this.callTranscripts.shift()
+      if (!t) {
+        this.callHeard++
+        this.send({ type: "speech_cancel", t: v.start, reason: "no words" })
+        return
+      }
+      this.send({ type: "final", text: t.text, start: v.start, end: v.lastVoice, during_playback: false, ...(t.voice ? { voice: t.voice } : {}) })
+    }
   }
 
   /** Simulated playback of one speak command. */
@@ -215,6 +310,7 @@ export class FakeApp {
   /** Close stdin (how the App asks Core to quit) and wait for the exit. */
   async stop(keepHome = false): Promise<number | null> {
     for (const p of this.playing.values()) p.timers.forEach(clearTimeout)
+    if (this.callPump) clearInterval(this.callPump)
     this.child.stdin!.end()
     const code = await Promise.race([this.exited, sleep(8000).then(() => "timeout" as const)])
     if (code === "timeout") {

@@ -83,6 +83,15 @@ Shawn's.
     breath straight into "Stop." (she must stop on the word, not the
     breath), and talking over a reply ("Wait, what's the capital of Chile?").
 
+15. **A call from his iPhone** (`docs/assistant-call.md`): a fake iPhone
+    (`assistant/core/scripts/fake-phone.ts`, paired by writing the run's
+    `phone.json`) calls her on the phone port and says the fixtures into
+    the call: "What's the weather in Paris?" with no wake word must be
+    transcribed and answered as audio on the phone, with nothing on the
+    PC's speakers; talking over her long story must barge in and tell the
+    phone to flush, and the rest of the story is dropped; hanging up gives
+    the PC its devices back, and the next turn plays there.
+
 **Across the run, also:** no false dip (a dip over 3 dB with no barge-in
 within 1 s of it).
 

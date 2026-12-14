@@ -18,6 +18,7 @@ import { createBrain, type Brain, type TurnResult } from "./brain/index.ts"
 import { continues, joinTurns, resumeNote, type Resumable } from "./turns.ts"
 import { cantCheck, Security, type SpeakerHealth, type Trust, type VoiceSample } from "./security/index.ts"
 import { PhoneApprover, type PhoneState } from "./security/phone/index.ts"
+import { CallBridge } from "./call.ts"
 import { ensureRule } from "./security/phone/firewall.ts"
 import { backLine, failedLine, rolledBackLine, UPDATE_TIMEOUT_MS, type UpdateAction, type UpdateReply } from "./updates.ts"
 
@@ -261,6 +262,10 @@ export class Assistant {
   readonly security: Security
   /** His iPhone, the second factor (src/security/phone). */
   readonly phone: PhoneApprover
+  /** A call from his iPhone, if one is up (docs/assistant-call.md). */
+  readonly call: CallBridge
+  /** The App said `ready`: its audio engine is there. */
+  private appReady = false
   /** The trust of the last turn sent to the brain (tool calls outside a turn use it). */
   private lastTrust: Trust = "owner"
   private refusedAt = 0
@@ -293,7 +298,24 @@ export class Assistant {
       this.brainDirty = true
       this.log("skills changed; brain restarts before the next turn")
     })
+    const self = this
+    this.call = new CallBridge(
+      {
+        log: (l) => this.log(l),
+        get listeningOff() {
+          return self.micMuted
+        },
+        get appReady() {
+          return self.appReady
+        },
+        callChanged: (on) => this.callChanged(on),
+        linkLost: () => this.callLinkLost(),
+      },
+      link,
+      () => this.phone.calls,
+    )
     this.phone = new PhoneApprover({
+      calls: () => this.call,
       file: paths.phone,
       apnsDir: paths.apnsDir,
       settings: () => ({ port: 7317, ...this.config.security.approval.phone }),
@@ -407,9 +429,15 @@ export class Assistant {
   // ---- the App --------------------------------------------------------------
 
   private onAppEvent(ev: AppEvent) {
+    // Her voice for the phone, every 20 ms: relayed, never logged.
+    if (ev.type === "call_audio") return this.call.fromApp(ev)
     if (ev.type !== "partial") this.log(`<- app ${truncate(JSON.stringify(ev), 300)}`)
     switch (ev.type) {
+      case "call":
+        this.call.fromApp(ev)
+        break
       case "ready":
+        this.appReady = true
         this.log(`app ready: mic ${ev.mic ?? "?"}, engine ${ev.engine ?? "?"}, volume ${ev.volume ?? "?"}`)
         if (typeof ev.volume === "number") this.adoptVolume(ev.volume)
         this.syncHud(true)
@@ -539,6 +567,8 @@ export class Assistant {
         // she's completely off. What she was saying and the turn behind it stop.
         this.micMuted = true
         this.offRequested = null
+        // Off is off: a call ends too.
+        if (this.call.on) this.phone.calls.end("off")
         this.speechEnded()
         this.resumable = null
         this.mouth.release()
@@ -600,7 +630,8 @@ export class Assistant {
     }
     this.speechStartedAt = Date.now()
     const began = Math.min(onset ?? Date.now(), Date.now())
-    this.speechEngaged = !this.micMuted && (this.bargePending || this.followUpUntil >= began || this.mouth.speaking)
+    // On a call everything he says is to her.
+    this.speechEngaged = !this.micMuted && (this.call.on || this.bargePending || this.followUpUntil >= began || this.mouth.speaking)
     this.partial = "…"
     this.holdForResume()
     this.armSpeechTimer()
@@ -924,7 +955,7 @@ export class Assistant {
     // While Vera is talking (or was just talked over) the window is open; it opens fully when she stops.
     const resume = this.resumable
     this.resumable = null
-    const open = this.mouth.speaking || input.duringPlayback || this.bargePending || !!resume
+    const open = this.call.on || this.mouth.speaking || input.duringPlayback || this.bargePending || !!resume
     const followUpUntil = open ? Number.MAX_SAFE_INTEGER : this.followUpUntil
     const g = gate(input, { followUpUntil }, now, this.wakeOptions(now))
     if (!input.direct) this.maybeWakeNotice(g, input.text)
@@ -1422,6 +1453,7 @@ ${trust === "guest" ? `${this.guestNote}
     if (mcpNote) parts.push(mcpNote)
     const time = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
     if (persona) parts.push(`[Shawn is talking to ${persona}]`)
+    if (this.call.on) parts.push("[On a phone call: he's calling from his iPhone and can't see the screen]")
     if (trust === "guest") {
       parts.push(this.guestNote)
       parts.push(`[${time}] Guest: ${text}`)
@@ -1940,6 +1972,7 @@ ${trust === "guest" ? `${this.guestNote}
     if (s === this.hud && !force) return
     this.hud = s
     this.send({ cmd: "hud", state: s })
+    this.call.state(s)
   }
 
   private syncBadge(force = false) {
@@ -2023,8 +2056,32 @@ ${trust === "guest" ? `${this.guestNote}
       return
     }
     this.offRequested = null
+    if (this.call.on) {
+      // On a call, "that's all" hangs up; Listening at the PC stays as it is.
+      this.log("stop listening on a call: hanging up")
+      this.call.hangUp()
+      return
+    }
     this.log("stop listening: turning Listening off")
     this.send({ cmd: "listening", on: false })
+  }
+
+  /** A call started or ended. When it ends, the PC isn't engaged: the window it held open closes. */
+  private callChanged(on: boolean) {
+    if (!on) {
+      this.followUpUntil = 0
+      if (this.inSpeech) this.speechEnded()
+    }
+    this.changed()
+  }
+
+  /** The call's link dropped: she stops talking and the rest of her answer is dropped; running work goes on. */
+  private callLinkLost() {
+    if (this.current) this.current.muted = true
+    this.queue = []
+    this.resumable = null
+    this.mouth.stop()
+    this.changed()
   }
 
   private offTimer: NodeJS.Timeout | null = null

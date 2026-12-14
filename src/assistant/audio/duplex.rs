@@ -257,6 +257,12 @@ impl<B: Backend> Core<B> {
         (self.detector.echo_return_db(), self.detector.headset())
     }
 
+    /// Holds barge-in in headset mode (a phone call, whose phone cancels
+    /// her echo) or lets it measure again.
+    pub(crate) fn force_headset(&mut self, on: bool) {
+        self.detector.force_headset(on);
+    }
+
     pub(crate) fn delay_ms(&self) -> i32 {
         self.aec.delay_ms()
     }

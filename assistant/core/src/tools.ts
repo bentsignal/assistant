@@ -188,6 +188,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
 
   stop_listening(assistant) {
     assistant.stopListening()
+    if (assistant.call.on) return "You'll hang up as soon as you've finished speaking. Say nothing more after this turn."
     return "You'll stop listening as soon as you've finished speaking. Say nothing more after this turn; Shawn turns you back on from the tray."
   },
 

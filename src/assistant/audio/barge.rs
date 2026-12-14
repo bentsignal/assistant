@@ -306,6 +306,9 @@ pub(crate) struct Detector {
     recent_couplings: VecDeque<f32>,
     coupling_db: f32,
     echo_return: EchoReturn,
+    /// Held in headset mode whatever the measurement says (a phone call:
+    /// the phone cancels her echo before it sends anything).
+    forced_headset: bool,
     enabled: bool,
 }
 
@@ -366,6 +369,7 @@ impl Detector {
             recent_couplings: VecDeque::new(),
             coupling_db: COUPLING_INITIAL_DB,
             echo_return: EchoReturn::default(),
+            forced_headset: false,
             enabled: true,
         }
     }
@@ -387,7 +391,12 @@ impl Detector {
     /// Whether Vera's playback doesn't reach the microphone at all (a
     /// headset): then nothing ducks her.
     pub(crate) fn headset(&self) -> bool {
-        self.echo_return.headset
+        self.forced_headset || self.echo_return.headset
+    }
+
+    /// Holds headset mode on (a call) or lets the measurement decide again.
+    pub(crate) fn force_headset(&mut self, on: bool) {
+        self.forced_headset = on;
     }
 
     /// How far her playback raises the microphone, once measured.

@@ -26,6 +26,10 @@ export type AppEvent =
   | { type: "ui"; action: UiAction; card_id?: string; volume?: number }
   /** The App's updater: the answer to an `update` command (same `id`), or `back` / `rolled_back` / `failed` on its own. */
   | UpdateReply
+  /** A call from his iPhone (docs/assistant-call.md): the App's answer to `call` start, or it left the call. */
+  | { type: "call"; state: "started" | "ended" | "failed"; call_id?: string; error?: string }
+  /** Her voice for the phone: base64 of mono s16le at the call's down rate, every 20 ms; `flush` drops what the phone has buffered first. */
+  | { type: "call_audio"; pcm?: string; flush?: boolean }
 
 export type CoreCommand =
   /** `voice`: the speaking persona's voice (the App's `app.voice` override beats it). */
@@ -56,8 +60,12 @@ export type CoreCommand =
   | { cmd: "listening"; on: false }
   /** Updates by voice: the App runs its own updater (Settings › Updates' check and install) and answers with an `update` event. */
   | { cmd: "update"; id: string; action: UpdateAction; channel?: "stable" | "nightly" }
+  /** A call from his iPhone (docs/assistant-call.md): the engine's microphone and speakers become the call's, until `end`. */
+  | { cmd: "call"; state: "start" | "end"; call_id: string; up_rate?: number; down_rate?: number }
+  /** His voice from the phone: base64 of mono s16le at the call's up rate, as it arrives. */
+  | { cmd: "call_audio"; pcm: string }
 
-const EVENT_TYPES = new Set(["ready", "speech_start", "partial", "final", "speech_cancel", "barge_in", "playback", "ui", "update"])
+const EVENT_TYPES = new Set(["ready", "speech_start", "partial", "final", "speech_cancel", "barge_in", "playback", "ui", "update", "call", "call_audio"])
 
 /** Reads app events from a stream and writes core commands to another. Emits "event" and "close". */
 export class AppLink extends EventEmitter {

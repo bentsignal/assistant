@@ -120,6 +120,15 @@ text), or the paired phone with Unpair (docs/assistant-security.md, "The
 phone approver"). A Core that (re)starts is sent `ready` again, and `mute`
 if muted.
 
+Core's `call` and `call_audio` (a call from his iPhone,
+[`assistant-call.md`](assistant-call.md)) go to `runtime/call.rs`: `start`
+switches the engine to the call's devices (refused, with the reason, while
+Listening is off, speech to text isn't listening yet, or her voice is
+loading), his audio goes into it, and her 20 ms frames go back to Core as
+`call_audio`, neither traced nor held behind a final. The tray says "on a
+call". The call ends with Core's `end`, or the App ends it (and tells
+Core) when the engine stops or Core restarts.
+
 ### Nothing left hanging (`src/assistant/runtime.rs`, `runtime/ledger.rs`)
 
 - **The speech ledger.** Every `speak` is recorded until it ends. The engine

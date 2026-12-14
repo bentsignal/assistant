@@ -94,6 +94,21 @@ pub(crate) enum CoreCommand {
         #[serde(default)]
         channel: Option<String>,
     },
+    /// A call from his iPhone (`docs/assistant-call.md`): `start` makes the
+    /// audio engine's microphone and speakers the call's (the app answers
+    /// with [`AppEvent::Call`] `started` or `failed`), `end` gives them back.
+    Call {
+        state: String,
+        call_id: String,
+        #[serde(default)]
+        up_rate: Option<u32>,
+        #[serde(default)]
+        down_rate: Option<u32>,
+    },
+    /// His voice from the phone: base64 of mono s16le at the call's up rate.
+    CallAudio {
+        pcm: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -198,6 +213,23 @@ pub(crate) enum AppEvent {
         message: Option<String>,
         /// False in a development build: it can check but not install.
         installed: bool,
+    },
+    /// A call (`docs/assistant-call.md`): `started` or `failed` (with
+    /// `error`, a sentence the phone shows) answering Core's start, or
+    /// `ended` (with `error` when the app ended it: its audio stopped).
+    Call {
+        state: &'static str,
+        call_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Her voice for the phone: base64 of mono s16le at the call's down
+    /// rate, every 20 ms; `flush`: the phone drops what it had buffered of
+    /// her first (she was cut).
+    CallAudio {
+        pcm: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        flush: Option<bool>,
     },
     Ui {
         action: &'static str,

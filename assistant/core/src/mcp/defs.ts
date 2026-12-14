@@ -48,7 +48,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "stop_listening",
     description:
-      "Turn yourself off: ONLY when Shawn asks you to stop listening, go to sleep, or turn yourself off. Speak a few words first; you turn off once you've finished speaking, then hear nothing and say nothing until he turns Listening back on from the tray (you can't turn yourself back on). Never for 'stop', 'never mind' or 'be quiet' alone.",
+      "Turn yourself off: ONLY when Shawn asks you to stop listening, go to sleep, or turn yourself off. Speak a few words first; you turn off once you've finished speaking, then hear nothing and say nothing until he turns Listening back on from the tray (you can't turn yourself back on). Never for 'stop', 'never mind' or 'be quiet' alone. On a phone call it hangs up instead (Listening stays on): use it when he wants to end the call.",
     inputSchema: { type: "object", properties: {} },
   },
   {

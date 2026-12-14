@@ -18,6 +18,7 @@ use super::mixer::Mixer;
 enum Stream {
     Cpal(cpal::Stream),
     Sim(super::simdev::SimOutput),
+    Call(super::call::CallOutput),
 }
 
 pub(crate) struct Output {
@@ -51,6 +52,21 @@ fn candidates() -> Vec<cpal::Device> {
         }
         devices
     }
+}
+
+/// The phone, while a call is up (`call.rs`): her voice goes to `down`.
+pub(crate) fn call(
+    mixer: Arc<Mutex<Mixer>>,
+    down: std::sync::mpsc::Sender<super::call::CallFrame>,
+) -> Result<Output> {
+    let output = super::call::CallOutput::open(mixer, down)?;
+    let (_failed, errors) = mpsc::channel();
+    Ok(Output {
+        _stream: Stream::Call(output),
+        rate: super::call::DOWN_RATE,
+        name: "phone call".into(),
+        errors,
+    })
 }
 
 /// Opens `device` (a name fragment) or the default output, rendering

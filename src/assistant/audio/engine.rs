@@ -37,6 +37,8 @@ const POLL: Duration = Duration::from_millis(5);
 enum Input {
     Real(Box<RecoveringAudioInput>),
     Sim(super::simdev::SimInput),
+    /// A call from his iPhone (`call.rs`).
+    Call(super::call::CallInput),
 }
 
 impl Input {
@@ -85,6 +87,8 @@ struct Engine {
     device: Option<String>,
     stt: Option<(String, String)>,
     ready: bool,
+    /// A call is up: the devices are the call's (`call.rs`).
+    call: Option<super::call::CallLink>,
 }
 
 pub(super) fn run(
@@ -171,6 +175,7 @@ pub(super) fn run(
         device,
         stt: None,
         ready: false,
+        call: None,
     };
     let mut results = Some(results);
     let mut reported = Instant::now();
@@ -213,7 +218,7 @@ pub(super) fn run(
                         stt.backend_label.clone(),
                     ));
                     *engine.core.backend() = SttBackend::Ready(stt.backend(sender));
-                    if !engine.shared.muted.load(Ordering::Relaxed) {
+                    if !engine.shared.muted.load(Ordering::Relaxed) && engine.call.is_none() {
                         engine.open_input();
                     }
                 }
@@ -322,10 +327,11 @@ impl Engine {
                     if let Some(input) = self.input.take() {
                         input.close();
                     }
-                } else if self.stt.is_some() && self.input.is_none() {
+                } else if self.stt.is_some() && self.input.is_none() && self.call.is_none() {
                     self.open_input();
                 }
             }
+            Request::Call(link) => self.set_call(link),
             Request::Chime(kind) => {
                 if self.ensure_output("chime") {
                     let rate = self.output.as_ref().map_or(48_000, |output| output.rate);
@@ -367,6 +373,44 @@ impl Engine {
         }
     }
 
+    /// A call starts (its link) or ends: the devices become the call's,
+    /// or the PC's again. What the other devices were doing is cut, as an
+    /// unplugged device's would be.
+    fn set_call(&mut self, link: Option<super::call::CallLink>) {
+        if let Some(input) = self.input.take() {
+            input.close();
+        }
+        self.core.mic_interrupted(if link.is_some() {
+            "a call started"
+        } else {
+            "the call ended"
+        });
+        self.core.stop_playback();
+        self.flush();
+        drop(self.output.take());
+        self.core.output_closed();
+        self.idle_since = None;
+        self.core.force_headset(link.is_some());
+        match link {
+            Some(link) => {
+                tracing::info!("assistant audio: on a call");
+                match super::output::call(self.mixer.clone(), link.down.clone()) {
+                    Ok(output) => self.output = Some(output),
+                    Err(error) => tracing::warn!(%error, "assistant audio: no call output"),
+                }
+                self.input = Some(Input::Call(super::call::CallInput::open(&link)));
+                self.call = Some(link);
+            }
+            None => {
+                tracing::info!("assistant audio: the call is over; back to the PC's devices");
+                self.call = None;
+                if self.stt.is_some() && !self.shared.muted.load(Ordering::Relaxed) {
+                    self.open_input();
+                }
+            }
+        }
+    }
+
     fn open_input(&mut self) {
         self.input = Some(match super::simdev::sim() {
             Some(sim) => Input::Sim(super::simdev::SimInput::open(sim)),
@@ -396,6 +440,11 @@ impl Engine {
         };
         self.config.microphone = query;
         if device == self.device && self.input.is_some() {
+            return;
+        }
+        if self.call.is_some() {
+            // On a call: the new microphone opens when it ends.
+            self.device = device;
             return;
         }
         self.device = device;
@@ -454,7 +503,7 @@ impl Engine {
         self.shared
             .speaking
             .store(self.core.speaking(), Ordering::Relaxed);
-        if busy || self.output.is_none() {
+        if busy || self.output.is_none() || self.call.is_some() {
             self.idle_since = None;
         } else {
             let since = *self.idle_since.get_or_insert_with(Instant::now);
@@ -482,6 +531,13 @@ impl Engine {
                 if let Some((samples, captured_through)) = input.recv(POLL) {
                     let rate = super::simdev::RATE;
                     self.heard(&samples, rate, captured_through, "Simulated microphone");
+                }
+                return;
+            }
+            Some(Input::Call(input)) => {
+                if let Some((samples, captured_through)) = input.recv(POLL) {
+                    let rate = super::call::UP_RATE;
+                    self.heard(&samples, rate, captured_through, "Phone call");
                 }
                 return;
             }
