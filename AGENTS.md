@@ -70,12 +70,20 @@ one, it's wrong, however clever.
   tests. Its `C:` drive is nearly full, so builds, caches and temp files go on
   `S:`.
 - **GamerBox**: Shawn's main PC. It only runs released builds. Never develop,
-  test or play audio there; installs and diagnosis happen only when Shawn asks.
+  test or play audio there. When something's ready for him to try, the
+  orchestrator updates it there itself, through a T3 thread in the assistant
+  project on GamerBox; other installs and diagnosis only when he asks.
 - **airshawn**: his Mac, reached through T3 like the others, with this
   project at `/Users/shawn/dev/assistant`. All iOS work (the iPhone app) is
   built and tested there. Whenever a task touches the iPhone app, start a T3
   thread in this project on a Mac machine (airshawn today) without asking;
-  Windows-side work stays on Winserve.
+  Windows-side work stays on Winserve. When an iPhone build is ready for
+  him, the orchestrator installs it on his iPhone from airshawn itself.
+
+**He never installs or updates anything by hand.** When work is ready to
+try, the orchestrator gets it onto his devices (iPhone, GamerBox) and tells
+him it's ready to test, or the one thing only he can do (unlock the phone,
+say).
 
 ## How we work
 
