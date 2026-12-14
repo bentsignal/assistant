@@ -1,4 +1,7 @@
-# Assistant phone approver (iOS)
+# Assistant on the iPhone (iOS)
+
+Two things: **calling Vera** (below) and **approving** her sensitive
+actions.
 
 Shawn's iPhone approves Vera's sensitive actions with Face ID. Core asks
 (a push through APNs, then the app fetches the request straight from the
@@ -10,6 +13,17 @@ protocol are in [`docs/assistant-security.md`](../../docs/assistant-security.md)
 ("The phone approver", "The protocol (v1)"); Core's side is
 `assistant/core/src/security/phone/`.
 
+**Calls.** The Call tab (or "Call Vera with Assistant" to Siri, or Assistant
+in the Phone app's Recents) calls her like a Teams call: CallKit's call UI,
+the green pill, the lock screen, Bluetooth and CarPlay. No phone number: the
+app talks straight to Core over a WebSocket on the same port, Face ID signs
+the start, and every frame is sealed with the pairing secret. His mic goes up
+at 16 kHz, her voice comes back at 24 kHz through a small jitter buffer, with
+iOS voice processing (echo cancellation) so he can talk over her. A dropped
+network resumes the same call within 20 s. Ending it (here, in the call UI,
+or "that's all, hang up" to her) never stops work she started. The protocol is
+[`docs/assistant-call.md`](../../docs/assistant-call.md).
+
 SwiftUI, iOS 18+, Swift 6, no packages. Bundle id
 `com.bentsignal.assistant.approver`, team `39K6A9FP99`. Stock iOS
 components only (a `TabView`, `NavigationStack`s with large titles,
@@ -18,6 +32,7 @@ buttons, swipe actions, confirmation dialogs, haptics), so it follows light
 and dark mode and looks like the rest of the phone. No custom theme.
 
 - `Approver/RootView.swift`: welcome (unpaired), the lock screen, the tabs.
+- `Approver/CallView.swift`: the Call tab (call, mute, speaker, end).
 - `Approver/ApprovalsView.swift`: what's waiting (Approve, Deny, or swipe)
   and the recent decisions. Pull to refresh; while it's open and unlocked
   it also asks every 10 s, so a request shows even without a push.
@@ -32,7 +47,18 @@ and dark mode and looks like the rest of the phone. No custom theme.
 - `Approver/AppModel.swift`: pairing, sync, answers, push.
 - `Approver/AppLock.swift`: the lock: one Face ID `LAContext` per unlock,
   handed to every signature, invalidated when it locks.
-- `ApproverTests/`: Core's test vectors, and the lock.
+- `Approver/CallCrypto.swift`: the call protocol's crypto (leg key, frames,
+  the start signature). Must match Core byte for byte.
+- `Approver/CallLink.swift`: one call's WebSocket: the handshake (first
+  address to say hello wins), sealed frames both ways, the 2 s watchdog and
+  the resume.
+- `Approver/CallAudio.swift`: the audio engine (voice processing, mic to
+  16 kHz frames every 20 ms, zeros while muted) and the jitter buffer.
+- `Approver/CallManager.swift`: CallKit (the call UI, Recents, mute, end)
+  around the link and the audio.
+- `Approver/CallIntents.swift`: the Siri / Shortcuts "Call Vera" intent.
+- `ApproverTests/`: Core's test vectors (approvals and calls), the jitter
+  buffer, and the lock.
 - `Approver/Assets.xcassets/AppIcon.appiconset`: Vera's mark (the tray's),
   in light, dark and tinted, and `Mark.imageset`, the mark alone for the
   app's screens. Drawn by `python scripts/assistant-icon.py`; don't edit the
@@ -49,7 +75,10 @@ xcodebuild test -project assistant/ios/Approver.xcodeproj -scheme Approver \
 
 The simulator has no Secure Enclave or Face ID, so there the app uses a
 software key and opens without asking (unless Face ID is enrolled in the
-simulator's Features menu).
+simulator's Features menu). The simulator places CallKit calls but never
+hands them audio, so there a call runs without CallKit (same link, same
+audio, no system call UI) and without voice processing, which stalls the
+simulator's mic.
 
 The build number (`CFBundleVersion`) is the commit count (`git rev-list
 --count HEAD`), set by the target's "Build number" script phase, so
@@ -73,6 +102,12 @@ booted '<link>'`). Then ask for approvals on its control port:
 (`POST /pair` shows a new pairing link, `GET /state` shows what it holds).
 An approval lasts a minute there.
 
+Calls ([`scripts/fake-call.ts`](scripts/fake-call.ts)) come in on the same
+port; it checks the start signature, sends silence down and logs the level
+of what comes up. Drive her side with `POST /call/state -d speaking`,
+`/call/flush` (she was interrupted), `/call/drop` (the network drops; the
+phone resumes) and `/call/end -d bye` (she hangs up).
+
 ## Install on the iPhone
 
 1. On the iPhone: Settings › Privacy & Security › Developer Mode, on
@@ -80,7 +115,8 @@ An approval lasts a minute there.
 2. Connect it to the Mac, open `assistant/ios/Approver.xcodeproj` in Xcode,
    pick the iPhone as the run destination and press Run. Signing is
    automatic with the team above; Xcode registers the phone the first time.
-3. First launch from Xcode installs it as **Assistant**. A development
+3. First launch from Xcode installs it as **Assistant**. Allow the
+   microphone on the first call. A development
    build expires after a while (7 days on a free account, a year on a paid
    one): run it from Xcode again.
 

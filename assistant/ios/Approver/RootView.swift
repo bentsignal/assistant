@@ -22,6 +22,9 @@ struct RootView: View {
         .background(TouchTracker { model.lock.touched() })
         .animation(.smooth(duration: 0.28), value: model.pairing == nil)
         .onOpenURL { model.open($0) }
+        // A call from Recents (or Siri's own call handling).
+        .onContinueUserActivity("INStartCallIntent") { _ in model.requestCall() }
+        .onContinueUserActivity("INStartAudioCallIntent") { _ in model.requestCall() }
         .onChange(of: scenePhase, initial: true) { _, phase in
             model.scenePhaseChanged(phase)
         }
@@ -59,6 +62,9 @@ private struct MainView: View {
 
     var body: some View {
         TabView(selection: $model.tab) {
+            Tab("Call", systemImage: "phone", value: AppModel.AppTab.call) {
+                CallView(model: model)
+            }
             Tab("Approvals", systemImage: "checkmark.shield", value: AppModel.AppTab.approvals) {
                 ApprovalsView(model: model)
             }
@@ -95,14 +101,14 @@ private struct WelcomeView: View {
                             text: "When Vera wants to do something sensitive, like sending mail, she asks here first."
                         )
                         Feature(
-                            symbol: "bell.badge",
-                            title: "Asked when it matters",
-                            text: "A notification brings you straight to what she wants to do."
+                            symbol: "phone",
+                            title: "Call her",
+                            text: "A real phone call to Vera: the lock screen, Bluetooth and your car, and no phone number."
                         )
                         Feature(
                             symbol: "lock.shield",
                             title: "Straight to your PC",
-                            text: "Requests travel sealed over your network or Tailscale. No server in between."
+                            text: "Calls and requests travel sealed over your network or Tailscale. No server in between."
                         )
                     }
                     .padding(.top, 44)
@@ -190,6 +196,18 @@ private struct LockedView: View {
                 .padding(.top, 6)
             Spacer()
             VStack(spacing: 14) {
+                if model.calls.isActive {
+                    // The call goes on while it's locked; he can always end it.
+                    Button(role: .destructive) {
+                        model.calls.hangUp()
+                    } label: {
+                        Label("End Call with \(model.calls.name)", systemImage: "phone.down.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .buttonBorderShape(.capsule)
+                }
                 if let failure = model.lock.failure {
                     Text(failure)
                         .font(.footnote)

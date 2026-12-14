@@ -20,6 +20,7 @@ final class AppModel {
     }
 
     enum AppTab: Hashable {
+        case call
         case approvals
         case settings
     }
@@ -39,7 +40,7 @@ final class AppModel {
     var status: Status?
     /// The request a notification tap opened.
     var focusRid: String?
-    var tab: AppTab = .approvals
+    var tab: AppTab = .call
     private(set) var feedback: Feedback?
     /// Whether he's allowed notifications (nil until checked).
     private(set) var notificationsAllowed: Bool?
@@ -51,6 +52,11 @@ final class AppModel {
 
     /// Face ID opens the app; while it's open, approving is a tap.
     let lock: AppLock
+    /// Calling her (docs/assistant-call.md).
+    let calls = CallManager()
+    /// A call asked for while locked (from Recents or Siri): it starts once
+    /// Face ID unlocks the app.
+    private var callWhenUnlocked = false
 
     /// The device token iOS gave this launch, hex.
     private var apnsToken: String?
@@ -72,6 +78,10 @@ final class AppModel {
         lock.onUnlock = { [weak self] in
             Task { await self?.sync() }
             self?.startPolling()
+            if self?.callWhenUnlocked == true {
+                self?.callWhenUnlocked = false
+                self?.requestCall()
+            }
         }
         lock.onLock = { [weak self] in
             self?.pollTask?.cancel()
@@ -234,6 +244,25 @@ final class AppModel {
         focusRid = nil
         status = nil
         unpairUnreached = false
+    }
+
+    // MARK: - Calls
+
+    /// Calls her: the start is signed with the pairing's key, so the app
+    /// must be unlocked (Face ID) first.
+    func requestCall() {
+        guard let pairing, !calls.isActive else { return }
+        tab = .call
+        guard lock.isUnlocked else {
+            callWhenUnlocked = true
+            Task { await lock.unlock() }
+            return
+        }
+        do {
+            calls.call(pairing: pairing, signer: try Self.signer(for: pairing), auth: lock.session)
+        } catch {
+            calls.failure = Self.describe(error)
+        }
     }
 
     // MARK: - Requests
@@ -410,7 +439,7 @@ final class AppModel {
         status = Status(text: Self.describe(error), isError: true)
     }
 
-    private static func signer(for pairing: Pairing) throws -> any ApprovalSigner {
+    static func signer(for pairing: Pairing) throws -> any ApprovalSigner {
         guard let key = Base64URL.decode(pairing.key), let publicKey = Base64URL.decode(pairing.publicKey) else {
             throw CoreError.badReply
         }
@@ -425,7 +454,7 @@ final class AppModel {
         return [winner] + urls.filter { $0 != winner }
     }
 
-    static func describe(_ error: Error) -> String {
+    nonisolated static func describe(_ error: Error) -> String {
         if case CoreError.refused(let reason) = error {
             switch reason {
             case "expired": return "That request expired."
