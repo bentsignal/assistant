@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { oneLine, truncate } from "./inbox.ts"
 
@@ -73,6 +73,25 @@ export interface TextChannel {
   conversationId: string
   threadId?: string | null
   from: string
+  /** The message being answered (its messageId): her replies' ids derive from it (`replyId`). */
+  replyTo: string
+}
+
+/** A namespace for her reply ids (UUIDv5, RFC 9562). */
+const REPLY_NS = "6f1d3c2a-5b7e-4f0a-9c1d-2e3f4a5b6c7d"
+
+/** A UUIDv5 of `name` in her reply namespace: the same inbound message and reply index always give the same id. */
+export function uuid5(name: string, ns = REPLY_NS): string {
+  const h = createHash("sha1").update(Buffer.from(ns.replace(/-/g, ""), "hex")).update(name, "utf8").digest()
+  h[6] = (h[6] & 0x0f) | 0x50
+  h[8] = (h[8] & 0x3f) | 0x80
+  const x = h.subarray(0, 16).toString("hex")
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`
+}
+
+/** The id of her `index`th reply to a message: a resend after a crash or retry is the same message on the server. */
+export function replyId(replyTo: string, index: number | string): string {
+  return uuid5(`reply:${replyTo}:${index}`)
 }
 
 export class VeraError extends Error {
@@ -378,11 +397,11 @@ export class VeraChannel {
    * 5xx and 429 with the same messageId (so a retry never sends twice).
    * `to` defaults to Shawn's account.
    */
-  send(body: string, where: { to?: string; conversationId?: string; threadId?: string | null } = {}, why = "text"): Promise<{ ok: true; messageId: string } | { ok: false; error: string }> {
+  send(body: string, where: { to?: string; conversationId?: string; threadId?: string | null; messageId?: string } = {}, why = "text"): Promise<{ ok: true; messageId: string } | { ok: false; error: string }> {
     const text = clampBody(body)
     if (!text) return Promise.resolve({ ok: false, error: "empty message" })
     if (!this.client) return Promise.resolve({ ok: false, error: this.error ?? "Vera texting isn't set up (vera.url and ~/.assistant/vera-token)" })
-    const messageId = randomUUID()
+    const messageId = where.messageId ?? randomUUID()
     this.pendingSends++
     const run = async (): Promise<{ ok: true; messageId: string } | { ok: false; error: string }> => {
       const client = this.client

@@ -50,6 +50,10 @@ messages she accepts, and when she texts.
   aloud waits its turn, and his voice while she answers a text waits for
   that text turn to end; texts queued from one conversation go together as
   one turn. "Stop" by voice still stops everything.
+- The same words twice in one answer are texted once (the brain is told it
+  was sent). Each reply's `messageId` is a UUIDv5 of the message it answers
+  and the reply's index (`replyId` in `src/vera.ts`), so a resend is the
+  same message on the server, never a second one.
 - A text turn that fails (the brain errors or times out) sends a short
   "Sorry, I couldn't answer that: …" there, since he can't hear the chime.
 - Attachments reach the brain as `[attached image: <url>]` lines.

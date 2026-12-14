@@ -21,7 +21,7 @@ import { PhoneApprover, type PhoneState } from "./security/phone/index.ts"
 import { CallBridge } from "./call.ts"
 import { ensureRule } from "./security/phone/firewall.ts"
 import { backLine, failedLine, rolledBackLine, UPDATE_TIMEOUT_MS, type UpdateAction, type UpdateReply } from "./updates.ts"
-import { messageText, VeraChannel, type TextChannel, type VeraMessage } from "./vera.ts"
+import { messageText, replyId, VeraChannel, type TextChannel, type VeraMessage } from "./vera.ts"
 
 export type Status = HudState
 
@@ -1062,7 +1062,7 @@ export class Assistant {
   textMessage(m: VeraMessage): number | null {
     const text = messageText(m)
     if (!text) return null
-    const channel: TextChannel = { kind: "vera", conversationId: m.conversationId, threadId: m.threadId ?? null, from: m.from }
+    const channel: TextChannel = { kind: "vera", conversationId: m.conversationId, threadId: m.threadId ?? null, from: m.from, replyTo: m.messageId }
     this.lastHeardAt = Date.now()
     this.lines.push({ who: "shawn", text: `(text) ${text}`, at: Date.now() })
     this.trimLines()
@@ -1497,7 +1497,7 @@ ${trust === "guest" ? `${this.guestNote}
     if (rec.spoken.length || (result.interrupted && !timedOut)) return
     if (!result.ok || timedOut) {
       const why = timedOut ?? result.error ?? "the brain failed"
-      void this.vera.send(`Sorry, I couldn't answer that: ${truncate(oneLine(why), 200)}`, { conversationId: ch.conversationId, threadId: ch.threadId }, "a failed turn's notice")
+      void this.vera.send(`Sorry, I couldn't answer that: ${truncate(oneLine(why), 200)}`, { conversationId: ch.conversationId, threadId: ch.threadId, messageId: replyId(ch.replyTo, "error") }, "a failed turn's notice")
     } else this.log(`turn ${rec.id}: a text turn ended without a reply`)
   }
 
@@ -1831,16 +1831,21 @@ ${trust === "guest" ? `${this.guestNote}
   }
 
   /** What she "says" in a text turn: a text in his conversation, never a sound at home. */
-  private text(rec: TurnRecord, text: string): true {
+  private text(rec: TurnRecord, text: string): true | "skipped" {
     const ch = rec.channel!
     rec.acted = true
+    // The same words twice in one answer would be two identical texts on his phone.
+    if (rec.spoken.some((t) => t.trim() === text.trim())) {
+      this.log(`turn ${rec.id}: not texting the same reply twice: "${truncate(text, 80)}"`)
+      return "skipped"
+    }
     if (rec.firstSpeakMs === undefined) rec.firstSpeakMs = Date.now() - rec.startedAt
     rec.spoken.push(text)
     const persona = (rec.persona && this.findPersona(rec.persona)) || this.persona
     this.lines.push({ who: "assistant", text: `(text) ${text}`, at: Date.now(), persona: persona.name })
     this.trimLines()
     this.vera.stopTyping(ch.conversationId)
-    void this.vera.send(text, { conversationId: ch.conversationId, threadId: ch.threadId }, `her reply (turn ${rec.id})`)
+    void this.vera.send(text, { conversationId: ch.conversationId, threadId: ch.threadId, messageId: replyId(ch.replyTo, rec.spoken.length - 1) }, `her reply (turn ${rec.id})`)
     this.changed()
     return true
   }

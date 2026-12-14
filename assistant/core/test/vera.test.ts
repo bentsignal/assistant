@@ -10,7 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { FakeVera } from "../scripts/fake-vera.ts"
 import { FakeApp, sleep, testConfig, type Cmd } from "../scripts/fake-app.ts"
-import { DEFAULT_VERA, messageText, notificationText, VeraChannel, type VeraMessage, type VeraSettings } from "../src/vera.ts"
+import { DEFAULT_VERA, messageText, replyId, uuid5, notificationText, VeraChannel, type VeraMessage, type VeraSettings } from "../src/vera.ts"
 import { checkValue } from "../src/settings.ts"
 import { tierOf } from "../src/security/policy.ts"
 
@@ -197,6 +197,16 @@ test("notifications: always, away (only when he hasn't talked to her lately), of
   }
 })
 
+test("reply ids: a UUIDv5 of the inbound message and the reply index, stable across calls", () => {
+  // RFC 9562's own example: the DNS namespace and "www.example.com".
+  assert.equal(uuid5("www.example.com", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"), "2ed6657d-e927-568b-95e1-2665a8aea6a2")
+  const a = replyId("4f0c-msg", 0)
+  assert.match(a, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  assert.equal(replyId("4f0c-msg", 0), a)
+  assert.notEqual(replyId("4f0c-msg", 1), a)
+  assert.notEqual(replyId("other", 0), a)
+})
+
 test("message text and notification text", () => {
   assert.equal(
     messageText({ conversationId: "c", messageId: "m", from: "a@b", body: "look", sentAt: 0, attachments: [{ kind: "image", url: "https://x/y.png", name: null }] }),
@@ -242,7 +252,7 @@ function brainLog(app: FakeApp): { message: string }[] {
 test("a text from him is a turn she answers by text in that conversation, never aloud, with typing shown", async () => {
   const vera = await FakeVera.start()
   const app = await coreWithVera(vera, [
-    { match: "build done", steps: [{ sleep: 300 }, { tool: "speak", args: { text: "Yes, it passed." } }] },
+    { match: "build done", steps: [{ sleep: 300 }, { tool: "speak", args: { text: "Yes, it passed." } }, { tool: "speak", args: { text: "Yes, it passed." } }] },
   ])
   try {
     const m0 = app.mark
@@ -251,6 +261,10 @@ test("a text from him is a turn she answers by text in that conversation, never 
     assert.equal(reply.conversationId, vera.conversationWith(vera.owner))
     assert.equal(reply.threadId, "th-9")
     await sleep(300)
+    // One inbound update, one send, even when the brain says the same thing twice; its id derives from the message.
+    const inbound = vera.updates.at(-1)!.message.messageId
+    assert.equal(vera.sent.length, 1, `exactly one send: ${JSON.stringify(vera.sent.map((m) => m.body))}`)
+    assert.equal(vera.sent[0].messageId, replyId(inbound, 0))
     // Nothing at home: no speak, no thinking.
     const since = app.since(m0)
     assert.ok(!since.some(isCmd("speak")), "nothing spoken aloud")

@@ -162,7 +162,10 @@ export const HANDLERS: Record<string, ToolHandler> = {
     const text = need(args, "text")
     const said = assistant.say(text, { fromBrain: true })
     if (said === false) return "Not spoken: Shawn talked over you or said stop. Say nothing more this turn."
+    const texting = !!assistant.currentTurn?.channel
+    if (said === "skipped" && texting) return "Not sent again: he already has that exact text. Don't repeat it; end the turn unless you have something new."
     if (said === "skipped") return `Not spoken: it only acknowledged, and Core had already said "${assistant.currentTurn?.ack}" for you. Say the answer itself.`
+    if (texting) return "Sent to him as a text in his Vera conversation. Don't send it again."
     return "Speaking." + assistant.takeAckNote()
   },
 
