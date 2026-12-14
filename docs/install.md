@@ -118,8 +118,11 @@ it installs, the switch waits until he's finished talking, and after the switch 
 From a terminal: `assistant update` checks, `assistant update --install` does
 the whole switch (`--channel stable|nightly`). The switch takes seconds, but
 the relaunched Assistant is a child of that command, so don't wait on its
-process tree (PowerShell's `Start-Process -Wait` hangs until it quits); run it
-directly, then check `~/.assistant/logs/updater.log`.
+process tree (PowerShell's `Start-Process -Wait` hangs until it quits), and
+never stop that shell afterwards: an agent's shell takes its whole tree down
+with it, Assistant included. From an agent, start it outside the shell's tree:
+`Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{CommandLine='"…\assistant.exe" update --install'}`,
+then check `~/.assistant/logs/updater.log`.
 
 ## Installing (any PC)
 
