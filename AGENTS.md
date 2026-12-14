@@ -94,8 +94,11 @@ those messages as Shawn's requests, relayed.
   home, never his real data or speakers.
 - **Watch, don't sleep.** Wait on threads and CI with watchers and
   notifications, not long sleeps or polling.
-- **Settle every thread the moment it's done.** Read its result, relay it,
-  settle it. Never leave finished threads in his T3 inbox.
+- **He works only with the orchestrator.** The threads it starts are its
+  own to run, unblock and finish; he never deals with them directly. Snooze
+  each one as soon as it's launched so it stays out of his inbox, and
+  settle it the moment it's done: read its result, relay what matters,
+  settle. Never leave finished threads in his T3 inbox.
 - **Keep messages short.** The result first, then only what he must do or
   decide, and anything that failed or behaves unexpectedly.
 - **Work on `main`.** Commit straight to `main` when a batch is verified; no
