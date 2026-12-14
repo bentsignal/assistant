@@ -21,6 +21,7 @@ import { PhoneApprover, type PhoneState } from "./security/phone/index.ts"
 import { CallBridge } from "./call.ts"
 import { ensureRule } from "./security/phone/firewall.ts"
 import { backLine, failedLine, rolledBackLine, UPDATE_TIMEOUT_MS, type UpdateAction, type UpdateReply } from "./updates.ts"
+import { messageText, VeraChannel, type TextChannel, type VeraMessage } from "./vera.ts"
 
 export type Status = HudState
 
@@ -91,6 +92,8 @@ export interface TurnRecord {
   steered?: boolean
   /** Whose turn it is (src/security): his, or a guest's (`security.voice.unverified: "guest"`). Tools check it. */
   trust: Trust
+  /** A text turn (a message from him on Vera, src/vera.ts): she answers there, by text, never aloud. */
+  channel?: TextChannel
 }
 
 export interface UtteranceInput {
@@ -107,6 +110,8 @@ export interface UtteranceInput {
   voiceError?: string
   /** Whose voice it was, once judged. */
   trust?: Trust
+  /** A text from him (src/vera.ts) rather than speech. */
+  channel?: TextChannel
 }
 
 /** What she says, at most once a minute, to someone whose voice isn't Shawn's (`security.voice.unverified: "refuse"`). */
@@ -262,6 +267,10 @@ export class Assistant {
   readonly security: Security
   /** His iPhone, the second factor (src/security/phone). */
   readonly phone: PhoneApprover
+  /** Texting with him through Vera, his messaging app (src/vera.ts). */
+  readonly vera: VeraChannel
+  /** When he last talked to her (a turn of his, spoken or texted): `vera.notify: "away"` counts from it. */
+  lastHeardAt = 0
   /** A call from his iPhone, if one is up (docs/assistant-call.md). */
   readonly call: CallBridge
   /** The App said `ready`: its audio engine is there. */
@@ -365,6 +374,15 @@ export class Assistant {
       if (v.state !== "paired") return "But no iPhone is paired, so sensitive actions are refused until he pairs one in Settings (Phone) or sets the approver to none at the PC."
       return v.push ? `Paired with ${v.device}.` : `Paired with ${v.device}, but pushes can't reach it (${this.phone.device?.apnsToken ? "no APNs key set up" : "notifications are off on the phone"}), so he has to open the app to see a request.`
     }
+    this.vera = new VeraChannel(
+      {
+        log: (l) => this.log(l),
+        settings: () => this.config.vera,
+        message: (m) => this.textMessage(m),
+        lastHeardAt: () => this.lastHeardAt,
+      },
+      { token: paths.veraToken, state: paths.veraState },
+    )
     this.mcp = new McpStore(paths.mcp)
     this.mcp.check()
     this.mcp.onChange(() => {
@@ -421,6 +439,7 @@ export class Assistant {
     this.syncHud(true)
     this.syncBadge()
     this.watcher.start(this.config.t3.pollSeconds * 1000)
+    this.vera.start()
     this.warmAcks()
     // Warm the brain so the first turn doesn't pay for process start.
     this.ensureBrain().catch((err) => this.log(`brain failed to start: ${err.message}`))
@@ -583,6 +602,7 @@ export class Assistant {
         this.config = loadConfig()
         if (typeof ev.volume === "number") this.adoptVolume(ev.volume)
         this.log("settings changed; config reloaded")
+        this.vera.reconfigure()
         // Wake phrases apply at once from config; only what her prompt says restarts the brain.
         if (this.name !== before || this.promptPersonas() !== personasBefore) this.renamed(before)
         break
@@ -1008,6 +1028,13 @@ export class Assistant {
       case "turn": {
         this.lines.push({ who: "shawn", text: g.text, at: now })
         this.trimLines()
+        if (this.current?.channel) {
+          // She's answering a text: his spoken words are next, and the text's answer still goes out.
+          this.queue.push({ ...input, text: g.text, trust })
+          this.log(`queued behind text turn ${this.current.id}: ${truncate(g.text, 120)}`)
+          this.changed()
+          return g
+        }
         if (this.current && this.steer(this.current, g.text, wasBarge, trust)) {
           this.changed()
           return { ...g, turnId: this.current.id }
@@ -1025,6 +1052,28 @@ export class Assistant {
         return { ...g, turnId: rec.id }
       }
     }
+  }
+
+  /**
+   * A message from him on Vera (src/vera.ts already checked it's from an
+   * accepted account, which stands in for Voice ID here): a text turn, or
+   * queued behind the turn that's running. It never interrupts her.
+   */
+  textMessage(m: VeraMessage): number | null {
+    const text = messageText(m)
+    if (!text) return null
+    const channel: TextChannel = { kind: "vera", conversationId: m.conversationId, threadId: m.threadId ?? null, from: m.from }
+    this.lastHeardAt = Date.now()
+    this.lines.push({ who: "shawn", text: `(text) ${text}`, at: Date.now() })
+    this.trimLines()
+    if (this.current) {
+      this.queue.push({ text, direct: true, channel, trust: "owner" })
+      this.log(`text queued behind turn ${this.current.id}`)
+      this.vera.startTyping(channel.conversationId)
+      this.changed()
+      return null
+    }
+    return this.beginTurn(text, "text", undefined, "owner", channel).id
   }
 
   /** One utterance while she learns his voice: a sample, or "stop". Nothing reaches the brain. */
@@ -1133,9 +1182,10 @@ export class Assistant {
     return new Promise((resolve) => this.turnWaiters.set(id, resolve))
   }
 
-  private beginTurn(text: string, via: string, heardEndAt?: number, trust: Trust = "owner"): TurnRecord {
+  private beginTurn(text: string, via: string, heardEndAt?: number, trust: Trust = "owner", channel?: TextChannel): TurnRecord {
     if (trust === "guest") this.log(`turn ${this.turnSeq + 1}: a guest's (not his voice): only open tools`)
     this.lastTrust = trust
+    if (trust === "owner") this.lastHeardAt = Date.now()
     const rec: TurnRecord = {
       id: ++this.turnSeq,
       text,
@@ -1148,16 +1198,22 @@ export class Assistant {
       spoken: [],
       tools: [],
       output: "",
+      ...(channel ? { channel } : {}),
     }
-    this.lastActiveAt = Date.now()
     this.current = rec
-    // His own words keep the conversation open: what he says next, within
-    // the follow-up window of where he stopped, is to her too (he goes on
-    // after a pause, or she answered with nothing to say).
-    this.followUpUntil = Math.max(this.followUpUntil, (heardEndAt ?? Date.now()) + this.config.wake.followUpSeconds * 1000)
-    // Nothing from an earlier turn plays after this one began.
-    const stale = this.mouth.dropStale(rec.id)
-    if (stale.length) this.log(`turn ${rec.id}: dropped ${stale.length} stale line(s): ${stale.map((i) => `${i.id} "${truncate(i.text, 60)}"`).join(", ")}`)
+    if (channel) {
+      // A text: nothing at home changes (no window, no dropped lines); he sees her typing.
+      this.vera.startTyping(channel.conversationId)
+    } else {
+      this.lastActiveAt = Date.now()
+      // His own words keep the conversation open: what he says next, within
+      // the follow-up window of where he stopped, is to her too (he goes on
+      // after a pause, or she answered with nothing to say).
+      this.followUpUntil = Math.max(this.followUpUntil, (heardEndAt ?? Date.now()) + this.config.wake.followUpSeconds * 1000)
+      // Nothing from an earlier turn plays after this one began.
+      const stale = this.mouth.dropStale(rec.id)
+      if (stale.length) this.log(`turn ${rec.id}: dropped ${stale.length} stale line(s): ${stale.map((i) => `${i.id} "${truncate(i.text, 60)}"`).join(", ")}`)
+    }
     this.turns.push(rec)
     if (this.turns.length > 50) this.turns.shift()
     this.changed()
@@ -1307,7 +1363,7 @@ ${trust === "guest" ? `${this.guestNote}
     if (this.ackTimer) clearTimeout(this.ackTimer)
     this.ackTimer = null
     const after = this.config.turn?.silenceAckMs ?? 0
-    if (!after || endsSilently(rec.text)) return
+    if (!after || rec.channel || endsSilently(rec.text)) return
     const now = Date.now()
     const end = rec.heardEndAt && rec.heardEndAt <= now && now - rec.heardEndAt < 10_000 ? rec.heardEndAt : now
     this.ackTimer = setTimeout(() => {
@@ -1325,6 +1381,7 @@ ${trust === "guest" ? `${this.guestNote}
    */
   beforeTool(tool: string) {
     const rec = this.current
+    if (rec?.channel) this.vera.startTyping(rec.channel.conversationId)
     if (!rec || rec.acted) return
     rec.acted = true
     const after = this.config.turn?.acknowledgeMs ?? ACK_AFTER_MS
@@ -1339,7 +1396,7 @@ ${trust === "guest" ? `${this.guestNote}
 
   /** Says a short acknowledgement for `rec` in its persona's voice, once, if it's still owed one. */
   private acknowledge(rec: TurnRecord, why: string) {
-    if (rec.ack || rec.muted || rec.firstSpeakMs !== undefined || rec.durationMs !== undefined || endsSilently(rec.text)) return
+    if (rec.ack || rec.channel || rec.muted || rec.firstSpeakMs !== undefined || rec.durationMs !== undefined || endsSilently(rec.text)) return
     if (this.ackTimer) clearTimeout(this.ackTimer)
     this.ackTimer = null
     const persona = (rec.persona && this.findPersona(rec.persona)) || this.persona
@@ -1391,7 +1448,7 @@ ${trust === "guest" ? `${this.guestNote}
     try {
       const brain = await this.ensureBrain()
       rec.brain = brain.label
-      const msg = this.composeTurn(rec.text, rec.persona, rec.trust)
+      const msg = this.composeTurn(rec.text, rec.persona, rec.trust, rec.channel)
       rec.startedAt = Date.now() // measure from hand-off, not from brain start
       this.log(`turn ${rec.id} -> ${brain.label}: ${truncate(oneLine(msg), 1200)}`)
       result = await this.withDeadline(rec, brain, brain.turn(msg), (why) => (timedOut = why))
@@ -1411,22 +1468,40 @@ ${trust === "guest" ? `${this.guestNote}
     this.current = null
     this.interruptWhenIdle = null
     this.brainTools.clear()
+    if (rec.channel) this.textTurnEnded(rec, result, timedOut as string | null)
     if (this.ackTimer) clearTimeout(this.ackTimer)
     this.ackTimer = null
     // A turn that ended without a word from her (a tool, nothing to say):
     // he's still talking with her, so the window opens as it does when she
     // finishes speaking.
-    if (!rec.spoken.length && !rec.muted && !this.micMuted && !this.mouth.speaking && !this.mouth.pendingStart) this.openFollowUp()
+    if (!rec.channel && !rec.spoken.length && !rec.muted && !this.micMuted && !this.mouth.speaking && !this.mouth.pendingStart) this.openFollowUp()
     this.turnWaiters.get(rec.id)?.(rec)
     this.turnWaiters.delete(rec.id)
     this.changed()
     if (this.queue.length) {
-      const q = this.queue.splice(0)
-      this.beginTurn(q.map((u) => u.text).join(" … "), "queued", q[q.length - 1].end, q.some((u) => u.trust === "guest") ? "guest" : "owner")
+      // What's queued from the same place (his voice, or one Vera conversation) goes together; the rest waits its turn.
+      const first = this.queue[0]
+      const where = (u: UtteranceInput) => u.channel?.conversationId ?? ""
+      const q: UtteranceInput[] = []
+      while (this.queue.length && where(this.queue[0]) === where(first)) q.push(this.queue.shift()!)
+      const trust = q.some((u) => u.trust === "guest") ? "guest" : "owner"
+      if (first.channel) this.beginTurn(q.map((u) => u.text).join("\n"), "text", undefined, trust, first.channel)
+      else this.beginTurn(q.map((u) => u.text).join(" … "), "queued", q[q.length - 1].end, trust)
     }
   }
 
-  private composeTurn(text: string, persona?: string, trust: Trust = "owner"): string {
+  /** A text turn ended: typing stops, and a failure is said there (he can't hear the error chime). */
+  private textTurnEnded(rec: TurnRecord, result: TurnResult, timedOut: string | null) {
+    const ch = rec.channel!
+    if (!this.queue.some((u) => u.channel?.conversationId === ch.conversationId)) this.vera.stopTyping(ch.conversationId)
+    if (rec.spoken.length || (result.interrupted && !timedOut)) return
+    if (!result.ok || timedOut) {
+      const why = timedOut ?? result.error ?? "the brain failed"
+      void this.vera.send(`Sorry, I couldn't answer that: ${truncate(oneLine(why), 200)}`, { conversationId: ch.conversationId, threadId: ch.threadId }, "a failed turn's notice")
+    } else this.log(`turn ${rec.id}: a text turn ended without a reply`)
+  }
+
+  private composeTurn(text: string, persona?: string, trust: Trust = "owner", textTurn?: TextChannel): string {
     const parts: string[] = []
     if (this.recapNext) {
       this.recapNext = false
@@ -1453,11 +1528,12 @@ ${trust === "guest" ? `${this.guestNote}
     if (mcpNote) parts.push(mcpNote)
     const time = new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
     if (persona) parts.push(`[Shawn is talking to ${persona}]`)
-    if (this.call.on) parts.push("[On a phone call: he's calling from his iPhone and can't see the screen]")
+    if (textTurn) parts.push("[A text message from Shawn on Vera, his messaging app: he isn't at the computer. Every speak call goes back to him as a text in that conversation (nothing is said aloud), so reply in one short message, plain text, no acknowledgement first; skip show (he can't see the screen) and set_volume.]")
+    else if (this.call.on) parts.push("[On a phone call: he's calling from his iPhone and can't see the screen]")
     if (trust === "guest") {
       parts.push(this.guestNote)
       parts.push(`[${time}] Guest: ${text}`)
-    } else parts.push(`[${time}] Shawn: ${text}`)
+    } else parts.push(`[${time}] Shawn${textTurn ? " (text)" : ""}: ${text}`)
     return parts.join("\n\n")
   }
 
@@ -1732,6 +1808,7 @@ ${trust === "guest" ? `${this.guestNote}
         text = rest
       }
     }
+    if (rec?.channel) return this.text(rec, text)
     if (rec) {
       if (rec.firstSpeakMs === undefined) {
         rec.firstSpeakMs = Date.now() - rec.startedAt
@@ -1750,6 +1827,21 @@ ${trust === "guest" ? `${this.guestNote}
       this.speechByTurn.set(rec.id, list)
       if (this.speechByTurn.size > 20) this.speechByTurn.delete(this.speechByTurn.keys().next().value!)
     }
+    return true
+  }
+
+  /** What she "says" in a text turn: a text in his conversation, never a sound at home. */
+  private text(rec: TurnRecord, text: string): true {
+    const ch = rec.channel!
+    rec.acted = true
+    if (rec.firstSpeakMs === undefined) rec.firstSpeakMs = Date.now() - rec.startedAt
+    rec.spoken.push(text)
+    const persona = (rec.persona && this.findPersona(rec.persona)) || this.persona
+    this.lines.push({ who: "assistant", text: `(text) ${text}`, at: Date.now(), persona: persona.name })
+    this.trimLines()
+    this.vera.stopTyping(ch.conversationId)
+    void this.vera.send(text, { conversationId: ch.conversationId, threadId: ch.threadId }, `her reply (turn ${rec.id})`)
+    this.changed()
     return true
   }
 
@@ -1855,6 +1947,8 @@ ${trust === "guest" ? `${this.guestNote}
     this.inbox.add(item)
     this.log(`inbox: ${item.title}${item.ref ? ` [${item.ref}]` : ""}`)
     this.chime("notify")
+    // The same item, once, as a text (vera.notify says when).
+    this.vera.notify(item)
   }
 
   markJobSync(id: string) {
@@ -1950,6 +2044,7 @@ ${trust === "guest" ? `${this.guestNote}
     if (key.startsWith("brain.") && SETTINGS[key]?.applies === "brain") this.restartBrainSoon(`config ${key} changed`)
     if (key === "t3.pollSeconds") this.watcher.start(this.config.t3.pollSeconds * 1000)
     if (key === "t3.cliPath") this.t3.locate(true)
+    if (key.startsWith("vera.")) this.vera.reconfigure()
   }
 
   // ---- state: HUD, badge, snapshot ------------------------------------------
@@ -1961,7 +2056,8 @@ ${trust === "guest" ? `${this.guestNote}
     if (this.micMuted) return this.backgroundBusy() ? "working" : "idle"
     // Shawn is talking to Vera (after the wake word, in the window, or over her).
     if (this.bargePending || (this.inSpeech && this.speechEngaged)) return "listening"
-    if (this.current || this.queue.length || this.mouth.pendingStart) return "thinking"
+    // A text turn is quiet at home: she isn't thinking out loud for anyone there.
+    if ((this.current && !this.current.channel) || this.queue.some((q) => !q.channel) || this.mouth.pendingStart) return "thinking"
     if (this.followUpUntil > now) return "listening"
     if (this.backgroundBusy()) return "working"
     return "idle"
@@ -2011,6 +2107,7 @@ ${trust === "guest" ? `${this.guestNote}
         error: j.error && truncate(j.error, 300),
       })),
       inbox: [...this.inbox.items].reverse().slice(0, 20),
+      vera: this.vera.view(),
       watches: [...this.watcher.watches.values()],
       lines: this.lines.slice(-12),
       turns: this.turns.slice(-8).map((t) => ({
@@ -2104,6 +2201,7 @@ ${trust === "guest" ? `${this.guestNote}
   }
 
   async close() {
+    this.vera.close()
     this.phone.close()
     this.watcher.stop()
     this.prompt.unwatch()

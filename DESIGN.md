@@ -333,7 +333,8 @@ A local process the app spawns (hidden), listening on `127.0.0.1`:
   that finishes, fails or waits always notifies once, and one that can't be
   checked (machine unreachable, thread gone) is logged and reported once. Vera speaks only
   when asked ("Vera, what's new?"). The inbox digest goes to the brain with
-  the next user turn.
+  the next user turn. Each inbox item is also texted to him once on Vera,
+  his messaging app (`vera.notify`: always, away, off; below).
 - **Wake phrase** "hey Vera" (fuzzy matching; see `assistant/core/src/gate.ts`), or the
   follow-up window after Vera speaks, or a barge-in. The window (8 s) also
   counts from the end of his own accepted words and opens when a turn ends
@@ -443,7 +444,7 @@ tools, stops it).
 
 `config_get` / `config_set` read and change `config.json` keys from an
 allowlist with a schema each (`src/settings.ts`): wake, turn, timeouts, job
-models, `t3.*`, `app.updates.*`. The port, harness, names, voice and every
+models, `t3.*`, `vera.*`, `app.updates.*`. The port, harness, names, voice and every
 argv are refused. Each key says when it applies: now, at the brain's next
 start, or when the App restarts.
 
@@ -467,9 +468,24 @@ what really happened: `failed` (an install she started failed), `back`
 reason; `failed.told` records it). The tools return only what the App said;
 no answer is never reported as a failure.
 
+## Texting (Vera, his messaging app)
+
+Alongside calls, he can text her and she texts him through a bot account on
+Vera, his messaging app (not her persona of the same name):
+[`docs/assistant-vera.md`](docs/assistant-vera.md). `vera.url` (the bot
+API) and the token file `~/.assistant/vera-token` turn it on, at runtime. A
+message from an accepted account (`vera.accept`, by default the bot's
+owner; anyone else is ignored and logged) is a **text turn**: his trust
+without Voice ID (sensitive tools still need the phone approval), and every
+`speak` goes back as a text in that conversation, never aloud, with typing
+shown while she works. A text never interrupts a spoken turn or the other
+way round; they wait for each other. Whatever chimes into her inbox is also
+texted once, and `message_shawn` texts him on request.
+
 ## User state (`~/.assistant/`, never in the repo)
 
-`config.json`, `mcp.json`, `skills/`, `t3-mcp-token.json`, `voiceprint.json` (his voice, owner-only), `system-prompt.md` (+ `prompt-history/`; Settings › General ›
+`config.json`, `mcp.json`, `skills/`, `t3-mcp-token.json`, `voiceprint.json` (his voice, owner-only),
+`vera-token` (the Vera bot token), `vera-state.json` (its update cursor), `system-prompt.md` (+ `prompt-history/`; Settings › General ›
 Personality edits it in place, with Save and Revert to default, and Core picks
 up the change from the next turn), `logs/`, `jobs/`,
 `models/`, `ears/`.

@@ -96,6 +96,18 @@ export const TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: { id: str("Job id, like j3.") }, required: ["id"] },
   },
   {
+    name: "message_shawn",
+    description:
+      "Text Shawn on Vera, his messaging app (not a call, not aloud): ONLY when he asks you to text or message him something ('text me the recipe', 'send that to my phone', 'message me when you're done' once it's done). Finished background work is already texted to him by itself, so never text that again. Plain text, short, up to 4,000 characters; links are fine. Says whether it was sent.",
+    inputSchema: { type: "object", properties: { text: str("The message, plain text.") }, required: ["text"] },
+  },
+  {
+    name: "vera_status",
+    description:
+      "Whether texting with Shawn through Vera (his messaging app) is set up and connected: the bot's address, whose messages you accept, and when finished work is texted (vera.notify). Use when he asks about texting you or why a text didn't come. config_set changes vera.url, vera.accept, vera.notify and vera.awayMinutes; the token is the file ~/.assistant/vera-token.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "inbox",
     description:
       "Read the inbox: finished background jobs and T3 threads that finished or need an answer. Use when Shawn asks what's new. Items you read out are marked read.",

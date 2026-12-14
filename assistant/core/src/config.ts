@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { DEFAULT_SECURITY, type SecuritySettings } from "./security/index.ts"
+import { DEFAULT_VERA, type VeraSettings } from "./vera.ts"
 
 declare const __ASSISTANT_BUNDLED__: boolean | undefined
 
@@ -64,6 +65,14 @@ export const paths = {
   /** His APNs key (AuthKey_<id>.p8), for the phone approver's pushes. */
   get apnsDir() {
     return join(assistantHome(), "apns")
+  },
+  /** The bot token for texting through Vera, the messaging app (src/vera.ts): owner-only, never in the repo or the log. */
+  get veraToken() {
+    return join(assistantHome(), "vera-token")
+  },
+  /** Where the Vera channel's update cursor is kept, so a restart neither repeats nor skips a message. */
+  get veraState() {
+    return join(assistantHome(), "vera-state.json")
   },
   /** Core's small runtime state (Vera's last volume). */
   get state() {
@@ -187,6 +196,8 @@ export interface AssistantConfig {
   app?: { voice?: string | null; voiceService?: { port?: number } }
   /** Who may use her and how (docs/assistant-security.md). */
   security: SecuritySettings
+  /** Texting with Shawn through Vera, his messaging app (src/vera.ts, docs/assistant-vera.md). */
+  vera: VeraSettings
   voice: {
     /**
      * Vera's own output level until the App reports one: 0-1 on the App's
@@ -316,6 +327,7 @@ export const DEFAULT_CONFIG: AssistantConfig = {
     },
   },
   security: DEFAULT_SECURITY,
+  vera: DEFAULT_VERA,
   voice: { defaultVolume: 0.7 },
 }
 

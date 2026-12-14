@@ -192,6 +192,28 @@ export const HANDLERS: Record<string, ToolHandler> = {
     return "You'll stop listening as soon as you've finished speaking. Say nothing more after this turn; Shawn turns you back on from the tray."
   },
 
+  async message_shawn(assistant, args) {
+    const text = need(args, "text")
+    const r = await assistant.vera.send(text, {}, "a message he asked for")
+    if (r.ok) return "Sent to his Vera."
+    return `Not sent: ${r.error}. Tell him in one short sentence${assistant.vera.configured ? "" : " (texting isn't set up; vera_status says what's missing)"}.`
+  },
+
+  vera_status(assistant) {
+    const v = assistant.vera.view()
+    if (!v.url) return "Texting through Vera isn't set up: vera.url is unset (config_set vera.url to the bot API address, https://<deployment>.convex.site/bots/v1) and the bot token goes in ~/.assistant/vera-token."
+    if (!v.tokenFile) return `vera.url is ${v.url}, but there's no bot token: it goes in the file ~/.assistant/vera-token (never say or show a token).`
+    const when = v.notify === "off" ? "never" : v.notify === "away" ? `only when he hasn't talked to you for ${v.awayMinutes} min` : "always"
+    return [
+      `Vera texting: ${v.state}${v.error ? ` (${v.error})` : ""}, at ${v.url}.`,
+      v.address ? `You're ${v.address}; the bot's owner is ${v.owner}.` : "",
+      `You answer messages from ${v.accept.join(", ") || "nobody yet (the owner, once connected)"}; anyone else is ignored.`,
+      `Finished work is texted to him ${when} (vera.notify).`,
+    ]
+      .filter(Boolean)
+      .join(" ")
+  },
+
   ask_claude: (assistant, args) => ask(assistant, "claude", args),
   ask_codex: (assistant, args) => ask(assistant, "codex", args),
   ask_grok: (assistant, args) => ask(assistant, "grok", args),

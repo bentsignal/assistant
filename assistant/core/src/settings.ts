@@ -24,6 +24,7 @@ export type KeySchema =
   | { type: "words" }
   | { type: "path"; kind: "file" | "dir"; nullable?: boolean }
   | { type: "patterns" }
+  | { type: "addresses" }
 
 export interface KeyDef {
   schema: KeySchema
@@ -84,6 +85,11 @@ export const SETTINGS: Record<string, KeyDef> = {
   "security.approval.phone.apns.keyId": { schema: { type: "string", pattern: /^[A-Z0-9]{10}$/, nullable: true }, applies: "now", about: "His APNs key's id (the key file is ~/.assistant/apns/AuthKey_<id>.p8)." },
   "security.approval.phone.apns.teamId": { schema: { type: "string", pattern: /^[A-Z0-9]{10}$/, nullable: true }, applies: "now", about: "His Apple developer team id, for APNs." },
   "security.sensitive": { schema: { type: "patterns" }, applies: "now", about: "What counts as sensitive: tool:<name>, skill:<name>, mcp:<server>[/<tool>], t3:remote (globs with *)." },
+  // Texting through Vera, his messaging app (src/vera.ts). The URL and who's accepted decide who can drive her by text: sensitive (src/security/policy.ts).
+  "vera.url": { schema: { type: "string", pattern: /^https?:\/\/[^\s]+$/, maxLength: 300, nullable: true }, applies: "now", about: "Vera's bot API address (https://<deployment>.convex.site/bots/v1); the token is the file ~/.assistant/vera-token. Unset: no texting." },
+  "vera.accept": { schema: { type: "addresses" }, applies: "now", about: "Vera accounts whose messages you answer (his own); empty means the bot's owner." },
+  "vera.notify": { schema: { type: "enum", values: ["always", "away", "off"] }, applies: "now", about: "When finished work is also texted to him: always, away (only when he hasn't talked to you for vera.awayMinutes), or off." },
+  "vera.awayMinutes": num(1, 1440, "now", "With vera.notify away: how long since he last talked to you before finished work is texted."),
   "app.updates.trayBadge": { schema: { type: "boolean" }, applies: "app", about: "A quiet dot on the tray icon when an update is available." },
 }
 
@@ -160,6 +166,13 @@ export function checkValue(
     }
     case "patterns":
       return checkPatterns(raw)
+    case "addresses": {
+      const list = Array.isArray(raw) ? raw.map(String) : typeof raw === "string" ? raw.split(/[,\s]+/) : raw === null ? [] : null
+      if (!list) throw new Error(`${key} is a list of addresses like shawn@vera.chat`)
+      const out = [...new Set(list.map((a) => a.trim().toLowerCase()).filter(Boolean))]
+      if (out.length > 10 || out.some((a) => !/^[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,200}$/.test(a))) throw new Error(`${key} is up to 10 addresses like shawn@vera.chat`)
+      return out
+    }
     case "path": {
       if (typeof raw !== "string" || !raw.trim()) throw new Error(`${key} is a path`)
       const p = raw.trim().replace(/^"|"$/g, "")

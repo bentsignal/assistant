@@ -17,23 +17,33 @@
  * text, with his voice's embedding or a stranger's), reports what came back,
  * and hangs up. The call writes a voiceprint of his (fake) voice, so a
  * stranger's is told apart.
+ *
+ * --vera hosts a fake Vera bot API (scripts/fake-vera.ts; texting,
+ * docs/assistant-vera.md) and points her at it, with ask_claude jobs run by
+ * the fake job agent: smoke-brain.mjs --vera texts her as Shawn through its
+ * control port (named in <home>/smoke-vera.json) and reads what she sent.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { join } from "node:path"
-import { FakeApp } from "./fake-app.ts"
+import { FakeApp, CORE_DIR } from "./fake-app.ts"
+import { FakeVera } from "./fake-vera.ts"
 import { apnsTestKey, FakeApns, FakePhone, type FakeCall } from "./fake-phone.ts"
 import { DEFAULT_SECURITY } from "../src/security/index.ts"
 import { Voiceprint } from "../src/security/voiceprint.ts"
 
 const phone = process.argv.includes("--phone")
 const calls = process.argv.includes("--call")
+const veraFake = process.argv.includes("--vera") ? await FakeVera.start({ control: true }) : null
 const apns = phone ? await FakeApns.start() : null
 const app = await FakeApp.start({
   config: {
     brain: { harness: "claude-code", "claude-code": { model: "sonnet", effort: "low" } },
     t3: { pollSeconds: 5 }, // the T3 steps watch a thread to its finish
     voice: { defaultVolume: 0 },
+    ...(veraFake
+      ? { vera: { url: veraFake.base }, jobs: { defaultCwd: CORE_DIR, claude: { command: [process.execPath, join(CORE_DIR, "scripts", "fake-job.mjs"), "1500"] } } }
+      : {}),
     ...(apns
       ? {
           security: {
@@ -49,6 +59,13 @@ const app = await FakeApp.start({
   startMs: 50,
 })
 console.log(`HOME ${app.home}`)
+if (veraFake) {
+  // The token goes where Core reads it; a restart of the channel picks it up at once.
+  writeFileSync(join(app.home, "vera-token"), veraFake.token)
+  writeFileSync(join(app.home, "smoke-vera.json"), JSON.stringify({ url: veraFake.url, owner: veraFake.owner, bot: veraFake.bot }))
+  app.send({ type: "ui", action: "settings_changed" })
+  console.log(`VERA fake bot API on ${veraFake.base}`)
+}
 if (apns) {
   mkdirSync(join(app.home, "apns"), { recursive: true })
   writeFileSync(join(app.home, "apns", "AuthKey_SMOKEKEY01.p8"), apnsTestKey().pem)

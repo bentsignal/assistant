@@ -134,6 +134,8 @@ tell him once the Nightly is published.
   [`docs/assistant-audio.md`](docs/assistant-audio.md),
   [`docs/assistant-soak.md`](docs/assistant-soak.md): the app, its audio, and
   the soak test.
+- [`docs/assistant-vera.md`](docs/assistant-vera.md): texting her through
+  Vera, his messaging app.
 - [`ROADMAP.md`](ROADMAP.md) and the docs not named `assistant-*` are mostly
   upstream Hex's; [`docs/hex-upstream-agents.md`](docs/hex-upstream-agents.md)
   is Hex's own agent guide, for the Hex code we carry. Its process rules don't

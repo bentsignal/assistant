@@ -73,6 +73,15 @@ words); a stranger's "stop" doesn't stop her work. The loopback debug hook
 (`POST /api/utterance`) isn't speech: without an embedding it's his, as any
 local program could act as him anyway.
 
+**Texts** ([`assistant-vera.md`](assistant-vera.md)) aren't speech either:
+a message on Vera, his messaging app, is his only when it comes from an
+accepted account (`vera.accept`, by default the bot's owner), so his Vera
+account is the identity there. Anyone else's is ignored and logged, and
+never reaches the brain. A text turn runs with his trust, so sensitive tools
+still need the phone approval exactly as by voice ("Approve it on your
+phone." comes back as a text). Changing `vera.url` or `vera.accept` is
+itself sensitive.
+
 ### When Voice ID isn't ready
 
 The model can be missing (still downloading, no network on the first start,
@@ -122,7 +131,8 @@ servers' through their gates (below).
   Also sensitive, whatever the patterns: a skill marked `sensitive: true` in
   its front matter (`skill_save` takes `sensitive`), saving or removing a
   sensitive skill (so its flag can't be quietly dropped), `config_set` of any
-  `security.*` key, and `voice_id learn` / `forget`.
+  `security.*` key or of `vera.url` / `vera.accept` (who can text her), and
+  `voice_id learn` / `forget`.
 
 Delegated agents (`ask_claude`, T3 threads, setup jobs) run with full access
 on his machine; Core decides whether they're called, not what they do. That's

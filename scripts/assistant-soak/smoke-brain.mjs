@@ -42,6 +42,12 @@
 // the brain), and "you can hang up" ends the call (stop_listening) without
 // turning Listening off.
 //
+// --vera (against `smoke-core.ts --vera`, whose fake Vera bot API stands in
+// for his messaging app; docs/assistant-vera.md): he texts her a question
+// and her answer comes back as a text in that conversation, with nothing
+// said aloud; then he asks her aloud for a background job, and its finish
+// is texted to him.
+//
 // The skill steps teach her a skill by voice (wrapping `hostname`), check she
 // runs it on the next turn, then have her remove it.
 //
@@ -507,6 +513,59 @@ async function t3Steps() {
 }
 
 if (argv.includes("--call")) results.push(...(await callSteps()))
+if (argv.includes("--vera")) results.push(...(await veraSteps()))
+
+/** Texting with her through the fake Vera bot API that smoke-core.ts --vera hosts. */
+async function veraSteps() {
+  const out = []
+  const ctl = readJson(join(HOME, "smoke-vera.json"), null)
+  if (!ctl?.url) {
+    console.log("FAIL --vera needs smoke-core.ts --vera (no smoke-vera.json)")
+    return [false]
+  }
+  const api = async (path, body) => {
+    const res = await fetch(ctl.url + path, { method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10_000) })
+    return res.json()
+  }
+  const waitSent = async (what, pred) => {
+    const t0 = Date.now()
+    while (Date.now() - t0 < TIMEOUT_MS) {
+      const { sent } = await api("/_control/sent")
+      const m = sent.find(pred)
+      if (m) return m
+      await sleep(500)
+    }
+    console.log(`FAIL ${what}: not within ${TIMEOUT_MS / 1000} s`)
+    return null
+  }
+  try {
+    for (let i = 0; i < 20 && (await fetch(`${base}/api/state`).then((r) => r.json())).vera?.state !== "listening"; i++) await sleep(500)
+    // He texts a question: the brain is told it's a text, and her answer is a text, not a line.
+    let read = tail()
+    const asked = await api("/_control/deliver", { body: "What's two plus three? Just the number." })
+    const reply = await waitSent("her text reply", (m) => m.conversationId === asked.message.conversationId && /\b(5|five)\b/i.test(m.body))
+    const log = read()
+    const quiet = !/-> app \{"cmd":"speak"/.test(log)
+    const told = /A text message from Shawn on Vera/.test(log)
+    const ok = !!reply && quiet && told
+    console.log(`${ok ? "PASS" : "FAIL"} a text was answered by text${reply ? ` ("${reply.body}")` : ""}${quiet ? "" : "; but she spoke aloud"}${told ? "" : "; and the brain wasn't told it was a text"}`)
+    out.push(ok)
+
+    // A background job he asks for aloud: its finish chimes and is texted to him.
+    const before = (await api("/_control/sent")).sent.length
+    read = tail()
+    await post("/api/utterance", { text: `Hey ${NAME}, ask claude in the background to count to three. Don't wait for it.`, wait: true })
+    const texted = await waitSent("the finished job's text", (m) => /job \S+ finished/.test(m.body) && m.sentAt && m.body)
+    const sentAfter = (await api("/_control/sent")).sent.length
+    const jobOk = !!texted && /\btool ask_claude\b/.test(read()) && sentAfter > before
+    console.log(`${jobOk ? "PASS" : "FAIL"} a finished background job was texted${texted ? ` ("${texted.body.slice(0, 80)}")` : ""}`)
+    out.push(jobOk)
+  } catch (err) {
+    console.log(`FAIL texting: ${err.message}`)
+    out.push(false)
+  }
+  return out
+}
 
 /** A call from the fake iPhone that smoke-core.ts --call hosts. */
 async function callSteps() {

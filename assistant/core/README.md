@@ -191,6 +191,8 @@ keeps its own settings in the same file, under `app`.
   turn; an inbox chime held while Shawn talks; a bare wake word; mic mute;
   the `/api/utterance` hook.
 - `test/app.test.ts`: the stdio link and the App mouth on their own.
+- `test/vera.test.ts`: texting, against a fake Vera bot API
+  (`scripts/fake-vera.ts`).
 - `scripts/brain-check.ts`: real brain turns with fake job agents, so
   nothing on the computer changes.
 - `scripts/no-console-check.ts`: a WinEvent hook (`scripts/watch-windows.ps1`)
@@ -223,6 +225,9 @@ keeps its own settings in the same file, under `app`.
   permissions; transcripts in `~/.assistant/jobs/<id>.jsonl`, state in `<id>.json`.
 - `src/t3.ts`: T3 Code via its CLI plus two read-only HTTP endpoints, and the
   thread watcher.
+- `src/vera.ts`: texting through Vera, his messaging app (its bot API: the
+  long poll, sends, typing, the cursor on disk); text turns answer there,
+  never aloud ([`docs/assistant-vera.md`](../../docs/assistant-vera.md)).
 - `src/proc.ts`: every child process goes through here or sets
   `windowsHide: true` itself; `.cmd` shims are parsed and their target run
   directly, never through a console.

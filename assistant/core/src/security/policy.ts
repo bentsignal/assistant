@@ -105,6 +105,7 @@ export function tierOf(call: Call, ctx: PolicyContext): { tier: Tier; why?: stri
   if (name === "config_set") {
     const key = String(args?.key ?? "")
     if (key.toLowerCase().startsWith("security")) return { tier: "sensitive", why: "it changes her security settings" }
+    if (/^vera\.(url|accept)$/i.test(key)) return { tier: "sensitive", why: "it changes who can text her" }
     return { tier: "owner" }
   }
   if (name === "t3_send" || name === "t3_start_thread" || name === "t3_tool") {
