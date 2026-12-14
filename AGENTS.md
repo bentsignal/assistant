@@ -71,7 +71,11 @@ one, it's wrong, however clever.
   `S:`.
 - **GamerBox**: Shawn's main PC. It only runs released builds. Never develop,
   test or play audio there; installs and diagnosis happen only when Shawn asks.
-- **airshawn**: another of his machines, reached through T3 like the others.
+- **airshawn**: his Mac, reached through T3 like the others, with this
+  project at `/Users/shawn/dev/assistant`. All iOS work (the iPhone app) is
+  built and tested there. Whenever a task touches the iPhone app, start a T3
+  thread in this project on a Mac machine (airshawn today) without asking;
+  Windows-side work stays on Winserve.
 
 ## How we work
 
